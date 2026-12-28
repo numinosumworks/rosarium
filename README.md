@@ -2,6 +2,10 @@
   <img src="https://raw.githubusercontent.com/numinosumworks/branding/main/social/banner.png" alt="Numinosum Works: software with a shadow" width="100%">
 </p>
 
+<p align="center">
+  <img src="https://raw.githubusercontent.com/numinosumworks/branding/main/works/rosarium-disc.svg" alt="Rosarium mandala: a rose in three rows of five petals" width="160">
+</p>
+
 # Rosarium
 
 Small GitOps for homelabs, with encrypted secrets, built for AI agents to install, run and repair. Written in [Blood](https://blood-lang.org).
