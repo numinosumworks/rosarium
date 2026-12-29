@@ -10,42 +10,33 @@
 
 Small GitOps for homelabs, with encrypted secrets, built for AI agents to install, run and repair. Written in [Blood](https://blood-lang.org).
 
-> **Status: planned.** There is no design and no code yet. [Tinctura](https://github.com/numinosumworks/tinctura), [Nekyia](https://github.com/numinosumworks/nekyia) and [Sigillum](https://github.com/numinosumworks/sigillum) are built first.
+> **Status: planned.** The [design](docs/design.md) is approved, and there is no code yet. [Tinctura](https://github.com/numinosumworks/tinctura), [Nekyia](https://github.com/numinosumworks/nekyia) and [Sigillum](https://github.com/numinosumworks/sigillum) are built first.
 
 ## What it will do
 
-Your Git repository says what should run at home, and Rosarium makes the server match it. It shows what will change, applies it, checks that the apps are healthy, and goes back to the last working commit if they are not.
+Your Git repository says what should run at home, and Rosarium makes your Kubernetes cluster match it. It shows what will change, applies it, checks that the apps are healthy, and goes back to the last working commit if they are not.
 
 Passwords can live in the same repository, because they are stored encrypted and only opened when they are applied.
 
-An agent proposes changes in a pull request, and the owner merges them. Rosarium itself enforces what that agent may do. Anything that would delete stored data waits for the owner.
+An agent proposes changes in a pull request, and the owner merges them. Rosarium itself enforces what that agent may do. Deleting stored data, deleting many things at once and taking over things that something else made wait for the owner.
 
 ## Who it is for
 
-One person with a home server or a few machines, and an AI agent that looks after them.
+One person with a small Kubernetes cluster, such as k3s, and an AI agent that looks after it.
 
 ## Limits
 
 - **For homelabs only.** It is not meant for production, teams or large companies.
 - **Not a copy of Flux or Argo CD.** It does less on purpose.
-- **Whoever can merge can change what runs.** Protect the main branch of the repository that Rosarium follows.
+- **Kubernetes only.** A server with only Docker is not supported yet.
+- **Whoever can merge can change what runs.** Protect the main branch of the repository that Rosarium follows, and give your agent its own GitHub login without the right to merge.
 - **Blood is in early pre-alpha** and changes often.
-
-## Open questions
-
-The design has to answer these first:
-
-- What the first version applies to: a Kubernetes cluster such as k3s, or Docker Compose
-- How it fetches from Git. The proposal is to call the normal `git` program, which needs an exception to L1
-- Whether and how it supports Helm charts, which many homelab apps use
-- How secrets are encrypted, where the key is kept, and how the owner recovers when that key is lost
-- What it does when somebody changes something directly on the server
-- What the terminal interface shows, and how an approval stays the owner's when an agent uses the same account
 
 ## Documents
 
 | Document | What it holds |
 |---|---|
+| [Design](docs/design.md) | What Rosarium does, how it works and when it is done |
 | [Decisions](docs/adr/README.md) | Important choices and why they were made |
 | [Rules](RULES.md) | The rules this project follows, and its exceptions |
 | [AGENTS.md](AGENTS.md) | Instructions for agents working on this project |
