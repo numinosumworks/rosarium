@@ -102,6 +102,8 @@ Every other code is in `docs/errors.md` of Rosarium.
 
 **An app that never worked stays as it is,** because there is nothing to go back to. Repair it in a new commit.
 
+**A confirmation counts once.** When the same loss comes up again, for example after `hold` and `continue`, the owner is asked again.
+
 **Going back:** first `git revert` the commit in the repository. When that takes too long, use `rosarium hold`, which goes back at once and stays there. Then repair the repository, and use `rosarium continue`.
 
 ## What waits for the owner

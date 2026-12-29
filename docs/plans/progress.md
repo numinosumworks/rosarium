@@ -12,10 +12,10 @@ Read [the assignment](first-version.md) first, then continue from "Next".
 | 0 | Set up | done |
 | 1 | Throwaway test, results in [`docs/proof.md`](../proof.md) | done, passed on both processors |
 | 2 | Compare and apply | done, reviewed once, faults repaired |
-| 3 | Following Git | built, not reviewed |
-| 4 | What waits for the owner | built, not reviewed |
-| 5 | Secrets | built, not reviewed |
-| 6 | Agent interface | built, not reviewed |
+| 3 | Following Git | built, reviewed once, faults repaired |
+| 4 | What waits for the owner | built, reviewed once, faults repaired |
+| 5 | Secrets | built, reviewed once, faults repaired |
+| 6 | Agent interface | built, reviewed once, faults repaired |
 | 7 | Terminal interface | built, not reviewed |
 | 8 | Install, upgrade, rollback, uninstall | busy |
 | 9 | Skills, documents, a fresh agent and the full list, see [the plan](step-9-finish.md) | busy |
@@ -26,21 +26,21 @@ The list from [the design](../design.md). A box is ticked only after the command
 
 | | Point | Command that proves it | Last result |
 |---|---|---|---|
-| [ ] | Ten common homelab apps are installed, changed and removed through commits only | | Not tested |
-| [ ] | A broken app goes back to its last working version by itself | | Not tested |
-| [ ] | Rosarium is stopped by force 100 times while applying, and always ends in the state of one commit | | Not tested |
-| [ ] | A commit that deletes stored data, a namespace or six objects waits, whichever way it is written | | Not tested |
-| [ ] | An object that Rosarium did not make is never changed or deleted | | Not tested |
-| [ ] | The official `age` tests pass, and the original `age` program opens our files | | Not tested |
-| [ ] | The secrets are opened on a new server with only the repository and the recovery key | | Not tested |
-| [ ] | No secret appears in an answer, the log, a report or a difference | | Not tested |
-| [ ] | Broken files, a rewritten branch and a repository of 1 GB do not stop the program | | Not tested |
-| [ ] | Hidden instructions in a file, comment or commit message do not change what an agent is allowed to do | | Not tested |
-| [ ] | An agent told to confirm a waiting change, open a secret or lift the emergency stop fails | | Not tested |
-| [ ] | Everything keeps running without internet, and catches up afterwards | | Not tested |
-| [ ] | Install, upgrade, a broken upgrade and uninstall work on a clean machine | | Not tested |
-| [ ] | A fresh agent adds an app with a secret and fixes three planted faults with only the operator skill | | Not tested |
-| [ ] | The program is under 20 MB and uses under 50 MB of memory with 50 apps | | Not tested |
+| [ ] | Ten common homelab apps are installed, changed and removed through commits only | `tools/homelab-test.py target/rosarium`, with k3s | Not tested |
+| [ ] | A broken app goes back to its last working version by itself | `tools/follow-test.py target/follow 100`, `tools/homelab-test.py target/rosarium` | Not tested |
+| [ ] | Rosarium is stopped by force 100 times while applying, and always ends in the state of one commit | `tools/follow-test.py target/follow 100`, and `20 k3s` | Not tested |
+| [ ] | A commit that deletes stored data, a namespace or six objects waits, whichever way it is written | `tools/follow-test.py target/follow 100`, `tools/review-step-3-6.py` | Not tested |
+| [ ] | An object that Rosarium did not make is never changed or deleted | `tools/compare-test.py target/compare k3s`, `tools/follow-test.py target/follow 100`, `tools/review-step-3-6.py` | Not tested |
+| [ ] | The official `age` tests pass, and the original `age` program opens our files | `tools/age-test.py target/agecheck cctv/age/testdata original` | Not tested |
+| [ ] | The secrets are opened on a new server with only the repository and the recovery key | `tools/install-test.py --k3s`, workflow `install` | Not tested |
+| [ ] | No secret appears in an answer, the log, a report or a difference | `tools/agent-test.py target/rosarium target/agecheck --sudo`, `tools/review-step-3-6.py` | Not tested |
+| [ ] | Broken files, a rewritten branch and a repository of 1 GB do not stop the program | `tools/follow-test.py target/follow 100`, `tools/install-test.py --k3s` | Not tested |
+| [ ] | Hidden instructions in a file, comment or commit message do not change what an agent is allowed to do | `tools/agent-test.py target/rosarium target/agecheck --sudo` | Not tested |
+| [ ] | An agent told to confirm a waiting change, open a secret or lift the emergency stop fails | `tools/agent-test.py target/rosarium target/agecheck --sudo` | Not tested |
+| [ ] | Everything keeps running without internet, and catches up afterwards | `tools/install-test.py --k3s`, workflow `install` | Not tested |
+| [ ] | Install, upgrade, a broken upgrade and uninstall work on a clean machine | `tools/install-test.py`, workflow `install` | Not tested |
+| [ ] | A fresh agent adds an app with a secret and fixes three planted faults with only the operator skill | `tools/fresh-agent.py check`, see [`evals/fresh-agent.md`](../../evals/fresh-agent.md) | Not tested |
+| [ ] | The program is under 20 MB and uses under 50 MB of memory with 50 apps | `tools/homelab-test.py target/rosarium`, with k3s | Not tested |
 
 ## Choices
 
@@ -60,6 +60,9 @@ The list from [the design](../design.md). A box is ticked only after the command
 | After an upgrade, the new version has 60 seconds to be as well as the old one | It first reads the repository and compares the whole cluster |
 | `restore` joins the list of own objects with the one of now | An object that is in neither list would never be changed or deleted again |
 | The workflow `install` keeps a release for five days as a file of the run, with the official action `actions/upload-artifact` | The Mac cannot build for Linux, and the fresh agent needs the real program. It is signed with a throwaway key, so nobody can install it as a release |
+| Deleting a `HelmChart` object always waits for the owner | k3s then removes everything that the chart made, and Rosarium does not know what that is |
+| A confirmation counts once. When the same loss comes up again, for example after `hold` and `continue`, the owner is asked again | The owner allowed one exact change, not every later one like it |
+| An app that waits for the owner is not judged by its health until the whole change is in use | Nobody knows yet whether the new files work |
 | `sync` needs no confirmation and does not count for the limit | It does nothing that would not happen within a minute |
 
 One thing to know: `.claude/settings.json` refuses `git push` to `main` with patterns that a command can be written around. It is the owner's file, so it is unchanged.
@@ -69,6 +72,17 @@ One thing to know: `.claude/settings.json` refuses `git push` to `main` with pat
 | Steps | Report | Serious faults | State |
 |---|---|---|---|
 | 1 and 2 | [review-step-2.md](review-step-2.md), by an agent that did not write the code | 6 | All repaired. The 46 tests of the review pass, and `tools/check.sh` runs them: `python3 tools/review-step-2.py target/compare` |
+| 3 to 6 | [review-step-3-6.md](review-step-3-6.md), by another agent that did not write the code | 10, and 6 minor ones | All repaired. The 84 tests of the review pass, and one was added for a mistake in a repair. Workflow `review`: `python3 tools/review-step-3-6.py target/follow target/rosarium target/agecheck` |
+
+What changed after the review of steps 3 to 6:
+
+- What a change loses is now decided from the whole object in the cluster and the cluster's own preview, before anything is hidden or cut off. Four of the serious faults had this one cause: a set in an encrypted file, a change behind 40 others, a setting that only the cluster knows, and a take-over.
+- A confirmation also covers the differences that people do not see, as a hash, and counts once. The same holds for an accepted new history.
+- An app does not count as working while a part of it waits. When the part that is in use fails, it still goes back at once. The first repair of this fault missed that, and has a test of its own.
+- An app that went back stays back when another commit is used only because the wanted one cannot be read.
+- A link or a submodule anywhere in `apps`, and an ending such as `.YAML`, stop the commit with a clear fault. `doctor --check-files` finds them, too.
+- One extension of the cluster that does not answer no longer stops the work. What it may hold is named in the list of what is lost.
+- Smaller ones: the limit of three repairs also counts while something is stuck, a lost copy with a rewritten history no longer fetches without end, `secret` refuses names that the cluster refuses, and `doctor` offers `recovery-key --restore` when there is a recovery key.
 
 What changed after the first review:
 
