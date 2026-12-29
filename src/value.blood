@@ -1,0 +1,245 @@
+namespace rosarium
+
+/// Something that cannot be read. `why` never holds a value from a secret.
+@derive(std.Eq, std.Show)
+pub struct Damaged { line: u64, why: str }
+
+/// One object of a file, and the line at which it starts.
+pub struct Part { line: u64, value: std.json.Value }
+
+/// The largest file, and the largest number of values in it, also after `*` was replaced.
+const MAX_FILE: u64 = 1_500_000
+const MAX_VALUES: u64 = 200_000
+
+/// Reads YAML or JSON. Values mean what they mean to `kubectl`.
+fn read_yaml(text: str) -> Vec<Part> fails { Damaged } {
+    if text.len() > MAX_FILE { fail Damaged { line: 1, why: "the file is larger than 1.5 MB" } }
+    let doc = try { yaml.parse_all_with(text, yaml.Options { allow_duplicate_keys: false, max_input_bytes: MAX_FILE, max_depth: 64, max_nodes: MAX_VALUES })? } catch {
+        // The message of the reader can hold a part of the file, and the file can be a secret.
+        yaml.Error { line, kind, .. } => fail Damaged { line, why: "it is not valid YAML ($kind)" },
+    }
+    let starts = document_lines(text)
+    let parts: Vec<Part> = []
+    let left: u64 = MAX_VALUES
+    for i in 0..doc.doc_count() {
+        let .Some(root) = doc.doc_root(i) else { continue }
+        if doc.is_null(root) { continue }
+        let line = starts.get_cloned(i) ?? 1
+        parts.push(Part { line, value: value_of(doc, root, line, 0, mut left)? })
+    }
+    parts
+}
+
+/// The first line of each document in a file.
+priv fn document_lines(text: str) -> Vec<u64> {
+    let starts: Vec<u64> = []
+    let number: u64 = 0
+    let is_open = false
+    for line in text.split("\n") {
+        number += 1
+        let is_mark = line.trim() == "---" || line.starts_with("--- ")
+        let is_empty = line.trim() == "" || line.trim().starts_with("#") || line.starts_with("%")
+        if is_mark {
+            starts.push(number)
+            is_open = true
+        } else if !is_open && !is_empty {
+            starts.push(number)
+            is_open = true
+        }
+    }
+    starts
+}
+
+priv fn value_of(doc: yaml.Doc, given: yaml.NodeId, line: u64, depth: u64, mut left: u64) -> std.json.Value fails { Damaged } {
+    let .Some(id) = doc.resolve(given) else { fail Damaged { line, why: "a * names something that is not there" } }
+    if left == 0 || depth > 64 { fail Damaged { line, why: "it holds too many values" } }
+    left -= 1
+    match doc.kind(id) {
+        .Map => {
+            let out = std.json.object()
+            let next = doc.first_child(id)
+            while next is .Some(name) {
+                let .Some(value) = doc.next_child(id, name) else { break }
+                let .Some(at) = doc.resolve(name) else { fail Damaged { line, why: "a * names something that is not there" } }
+                let .Some(key) = doc.as_str(at) else { fail Damaged { line, why: "a name is not text" } }
+                if key == "<<" { fail Damaged { line, why: "<< is not supported, so write the values out" } }
+                out.push(key, value_of(doc, value, line, depth + 1, mut left)?)
+                next = doc.next_child(id, value)
+            }
+            out.finish()
+        }
+        .Seq => {
+            let all: Vec<std.json.Value> = []
+            let next = doc.first_child(id)
+            while next is .Some(one) {
+                all.push(value_of(doc, one, line, depth + 1, mut left)?)
+                next = doc.next_child(id, one)
+            }
+            list_value(all)
+        }
+        _ => scalar_of(doc, id, line)?,
+    }
+}
+
+fn list_value(all: Vec<std.json.Value>) -> std.json.Value { .List { items: all.items.clone() } }
+fn text_value(text: str) -> std.json.Value { .Str { value: text.clone() } }
+
+priv fn scalar_of(doc: yaml.Doc, id: yaml.NodeId, line: u64) -> std.json.Value fails { Damaged } {
+    let text = doc.as_str(id) ?? ""
+    if doc.tag(id) is .Some(tag) {
+        let name = std.text.from_utf8_lossy(tag)
+        if name.ends_with("str") { return text_value(text) }
+        fail Damaged { line, why: "a value has a type with ! that is not supported" }
+    }
+    if !(doc.scalar_style(id) is .Plain) { return text_value(text) }
+    match text {
+        "" | "~" | "null" | "Null" | "NULL" => return .Null,
+        "true" | "True" | "TRUE" | "yes" | "Yes" | "YES" | "on" | "On" | "ON" => return .Bool { value: true },
+        "false" | "False" | "FALSE" | "no" | "No" | "NO" | "off" | "Off" | "OFF" => return .Bool { value: false },
+        _ => {}
+    }
+    if octal(text) is .Some(n) { return std.json.Value.from_u64(n) }
+    // A digit, a sign or a point is the start of every number.
+    let first = text.byte(0)
+    if !(first >= '0' && first <= '9' || first == '-' || first == '+' || first == '.') { return text_value(text) }
+    if doc.as_u64(id) is .Some(n) { return std.json.Value.from_u64(n) }
+    if doc.as_i64(id) is .Some(n) { return std.json.Value.from_i64(n) }
+    if doc.as_f64(id) is .Some(n) {
+        if !n.is_finite() { fail Damaged { line, why: "a number has no end" } }
+        return std.json.Value.from_f64(n)
+    }
+    text_value(text)
+}
+
+/// `0644` is 420, as in every file for `kubectl`. YAML 1.2 would read 644.
+priv fn octal(text: str) -> Option<u64> {
+    if text.len() < 2 || text.len() > 20 || text.byte(0) != '0' { return .None }
+    let n: u64 = 0
+    for c in std.bytes.of_str(text[1..]) {
+        if c < '0' || c > '7' { return .None }
+        n = n * 8 + (c - '0').to_u64()
+    }
+    .Some(n)
+}
+
+/// The text at the end of `path`, or nothing.
+fn text_in(v: std.json.Value, path: [str]) -> str {
+    if path.len() == 0 { return v.as_str() ?? "" }
+    if v.get_view(path[0]) is .Some(next) { text_in(next, path[1..]) } else { "" }
+}
+
+/// The number at the end of `path`, or `other`.
+fn number_in(v: std.json.Value, path: [str], other: u64) -> u64 {
+    if path.len() == 0 { return v.as_u64() ?? other }
+    if v.get_view(path[0]) is .Some(next) { number_in(next, path[1..], other) } else { other }
+}
+
+/// What is at the end of `path`, or null.
+fn value_in(v: std.json.Value, path: [str]) -> std.json.Value {
+    if path.len() == 0 { return v.clone() }
+    if v.get_view(path[0]) is .Some(next) { value_in(next, path[1..]) } else { .Null }
+}
+
+/// The members of the list at the end of `path`.
+fn list_in(v: std.json.Value, path: [str]) -> Vec<std.json.Value> {
+    let all: Vec<std.json.Value> = []
+    let found = value_in(v, path)
+    for i in 0..found.len() { if found.at_view(i) is .Some(one) { all.push(one.to_owned()) } }
+    all
+}
+
+/// The names in an object.
+fn names_in(v: std.json.Value) -> Vec<str> {
+    let names: Vec<str> = []
+    if v is .Object { keys, .. } { for i in 0..keys.len() { names.push(keys.get(i).clone()) } }
+    names
+}
+
+/// The same object with `value` under `key`, or without `key` when there is none.
+fn with_member(v: std.json.Value, key: str, value: Option<std.json.Value>) -> std.json.Value {
+    let out = std.json.object()
+    let is_done = false
+    for name in names_in(v) {
+        if name == key {
+            if value is .Some(new) && !is_done { out.push(key, new) }
+            is_done = true
+        } else if v.get_view(name) is .Some(old) { out.push(name, old) }
+    }
+    if value is .Some(new) && !is_done { out.push(key, new) }
+    out.finish()
+}
+
+/// One value that differs. A place without a value has the text `nothing`.
+@derive(std.Eq, std.Json, std.Show)
+pub struct Difference { at: str, before: str, after: str }
+
+/// How many differences of one object are kept, and how much of each value.
+const MAX_DIFFERENCES: u64 = 40
+const MAX_SHOWN: u64 = 160
+
+/// What differs between two values. Lists of things with a name are compared by it.
+fn differences(before: std.json.Value, after: std.json.Value) -> Vec<Difference> {
+    let found: Vec<Difference> = []
+    compare(before, after, "", mut found)
+    found
+}
+
+priv fn compare(before: std.json.Value, after: std.json.Value, at: str, mut found: Vec<Difference>) {
+    if found.len() >= MAX_DIFFERENCES { return }
+    if before.is_object() && after.is_object() {
+        let names = names_in(before)
+        for n in names_in(after) { if !names.contains(n) { names.push(n.clone()) } }
+        for n in names { compare(value_in(before, [n.clone()]), value_in(after, [n.clone()]), if at == "" { n.clone() } else { "$at.$n" }, mut found) }
+        return
+    }
+    if before.is_array() && after.is_array() {
+        if is_named(before) && is_named(after) {
+            let names: Vec<str> = []
+            for one in list_in(before, []) { names.push(text_in(one, ["name"])) }
+            for one in list_in(after, []) { if !names.contains(text_in(one, ["name"])) { names.push(text_in(one, ["name"])) } }
+            for n in names { compare(named(before, n), named(after, n), "$at[$n]", mut found) }
+            return
+        }
+        for i in 0..std.num.max(before.len(), after.len()) {
+            compare(before.at(i) ?? .Null, after.at(i) ?? .Null, "$at[$i]", mut found)
+        }
+        return
+    }
+    if before == after || before.is_number() && after.is_number() && before.as_f64() == after.as_f64() { return }
+    found.push(Difference { at: visible(at), before: shown(before), after: shown(after) })
+}
+
+/// Whether every member has another name.
+priv fn is_named(list: std.json.Value) -> bool {
+    let names: Vec<str> = []
+    for one in list_in(list, []) {
+        let name = text_in(one, ["name"])
+        if name == "" || names.contains(name) { return false }
+        names.push(name)
+    }
+    true
+}
+
+priv fn named(list: std.json.Value, name: str) -> std.json.Value {
+    for one in list_in(list, []) { if text_in(one, ["name"]) == name { return one.clone() } }
+    .Null
+}
+
+priv fn shown(v: std.json.Value) -> str {
+    if v.is_null() { return "nothing" }
+    visible(shorten(v.as_str() ?? v.encode(), MAX_SHOWN))
+}
+
+/// Text from outside that is shown later. Other characters could control a terminal or hide what is there.
+fn visible(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for c in text.chars() { if c >= 32 && c < 127 { out.push_byte(c.to_u8()) } else { out.push_str(if c == 10 { " " } else { "?" }) } }
+    std.text.from_utf8_lossy(out)
+}
+
+fn shorten(text: str, max: u64) -> str {
+    if text.len() <= max { return text.clone() }
+    "${text[..text.floor_char_boundary(max)]}..."
+}
+
+fn sha256_hex(data: [u8]) -> str { std.enc.hex_str(std.crypto.sha256(data)) }

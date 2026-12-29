@@ -1,0 +1,41 @@
+namespace rosarium
+
+priv fn json_of(text: str) -> str fails { Damaged } { std.text.join(read_yaml(text)?.map { p => "${p.line}:${p.value.encode()}" }, " ") }
+
+test "values mean what they mean to kubectl" {
+    assert json_of("a: 0644\nb: 644\nc: yes\nd: \"yes\"\ne: off\nf: 1.5\ng: -3\nh: ~\ni: 08\nj: v1\nk: 0\nl: \"0644\"\nm: 1.2.3")? == r#"1:{"a":420,"b":644,"c":true,"d":"yes","e":false,"f":1.5,"g":-3,"h":null,"i":8,"j":"v1","k":0,"l":"0644","m":"1.2.3"}"#
+    assert json_of("a: &x {b: 1}\nc: *x\n")? == r#"1:{"a":{"b":1},"c":{"b":1}}"#
+    assert json_of(r#"{"a": [1, "2"]}"#)? == r#"1:{"a":[1,"2"]}"#
+}
+
+test "each object knows its first line" {
+    assert json_of("# note\n\na: 1\n---\n# more\nb: 2\n---\nc: 3\n")? == r#"3:{"a":1} 4:{"b":2} 7:{"c":3}"#
+    assert json_of("---\na: 1\n---\n---\nb: 2\n")? == r#"1:{"a":1} 4:{"b":2}"#
+    assert json_of("")? == ""
+    assert json_of("# only a note\n---\n")? == ""
+}
+
+test "what cannot be read is refused without showing it" {
+    for text in ["a: 1\na: 2\n", "password: \"hunter2\n", "a: [hunter2\n", "<<: {password: hunter2}\n", "a: !!binary aHVudGVyMg==\n", "a: *hunter2\n", "a: .inf\n"] {
+        let got = try json_of(text)
+        assert got.is_err()
+        if got is .Err(e) { assert !e.why.contains("hunter2") }
+    }
+}
+
+test "a small file cannot become a large one" {
+    let text = "a0: &a0 [x,x,x,x,x,x,x,x,x,x]\n"
+    for i in 1..12 {
+        let old = "*a${i - 1}"
+        text.push("a$i: &a$i [$old,$old,$old,$old,$old,$old,$old,$old,$old,$old]\n")
+    }
+    assert (try json_of(text)).is_err()
+}
+
+test "differences name their place" {
+    let one = (read_yaml("spec: {replicas: 1, containers: [{name: web, image: a}, {name: side, image: b}], ports: [1, 2]}")?)[0].value.clone()
+    let two = (read_yaml("spec: {replicas: 2, containers: [{name: side, image: b}, {name: web, image: c}], ports: [1], more: \"x\\e[31m\"}")?)[0].value.clone()
+    assert differences(one, one).is_empty()
+    let found = differences(one, two).map { d => "${d.at} ${d.before} ${d.after}" }
+    assert found == ["spec.replicas 1 2", "spec.containers[web].image a c", "spec.ports[1] 2 nothing", "spec.more nothing x?[31m"]
+}
