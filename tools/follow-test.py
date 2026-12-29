@@ -88,7 +88,7 @@ def start():
     if os.path.exists(os.path.join(data, "view.json")):
         os.remove(os.path.join(data, "view.json"))
     log = open(os.path.join(work, "log"), "a")
-    running = subprocess.Popen([PROGRAM, "--data", data, "--interval", "1", "--patience", str(4 * SLOW), "--settle", "1", "--folders", "yes"], stdout=log, stderr=log, env=ENV)
+    running = subprocess.Popen([PROGRAM, "--data", data, "--socket", os.path.join(work, "s"), "--interval", "1", "--patience", str(4 * SLOW), "--settle", "1", "--folders", "yes"], stdout=log, stderr=log, env=ENV)
 
 
 def stop(how=signal.SIGTERM):
@@ -205,7 +205,7 @@ def following():
     # --- going back ---
     head = commit({"apps/site/all.yaml": program("site", "broken:3") + config("site", "three"), "apps/shop/all.yaml": program("shop", "pause:2")})
     seen = until(lambda v: state(v, "site") == "went back")
-    seen = until(lambda v: there("ConfigMap", "site")["data"]["a"] == "two" and state(v, "shop") == "healthy")
+    seen = until(lambda v: there("ConfigMap", "site")["data"]["a"] == "two" and "pause:2" in json.dumps(there("Deployment", "site")) and state(v, "shop") == "healthy")
     check("an app that does not work gets its old files back", state(seen, "site") == "went back" and "pause:2" in json.dumps(there("Deployment", "site")) and there("ConfigMap", "site")["data"]["a"] == "two", seen)
     check("the other app stays new", "pause:2" in json.dumps(there("Deployment", "shop")) and state(seen, "shop") == "healthy", seen)
     before = fake.written()
@@ -302,7 +302,8 @@ def waiting():
         check(f"waits: {name}", good, (seen["waiting"], seen["faults"], [k for k in kept if not there(*k)]))
         if confirmed and seen["waiting"]:
             confirm(view())
-            seen = until(lambda v: not v["waiting"] and not v["changes"])
+            # A real cluster needs time to empty a namespace.
+            seen = until(lambda v: not v["waiting"] and not v["changes"] and not any(there(*k) for k in kept if k[-1] != "stays"))
             check(f"happens after the owner confirmed: {name}", not seen["waiting"] and not any(there(*k) for k in kept if k[-1] != "stays"), seen)
         return head
 
