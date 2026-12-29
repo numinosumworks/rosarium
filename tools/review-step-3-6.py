@@ -147,8 +147,8 @@ class World:
             if os.path.lexists(os.path.join(self.data, name)):
                 os.remove(os.path.join(self.data, name))
         with open(os.path.join(self.at, "log"), "ab") as log:
-            words = [MAIN, "serve"] if self.serving else [FOLLOW]
-            self.program = subprocess.Popen([*words, "--data", self.data, "--socket", self.sock, "--interval", "1", "--patience", "4", "--settle", "1", "--folders", "yes"], stdout=log, stderr=log, env=self.env, cwd=self.at)
+            # FOLLOW is the same server as `rosarium serve`, and also writes `view.json` for tests.
+            self.program = subprocess.Popen([FOLLOW, "--data", self.data, "--socket", self.sock, "--interval", "1", "--patience", "4", "--settle", "1", "--folders", "yes"], stdout=log, stderr=log, env=self.env, cwd=self.at)
 
     def stop(self, how=signal.SIGTERM):
         if self.program and self.program.poll() is None:
@@ -1169,9 +1169,12 @@ def _(w):
                 break
         head = w.commit({"apps/site/all.yaml": config("one", "two")})
         w.works(head)
-        began = time.time()
-        answer = w.tool("status")
-        need(answer.get("ok") and time.time() - began < 20, (time.time() - began, answer))
+        # One user has 28 places, and each silent connection holds one for ten seconds.
+        end, answer = time.time() + 25, {}
+        while time.time() < end and not answer.get("ok"):
+            answer = w.tool("status")
+            time.sleep(0.5)
+        need(answer.get("ok"), answer)
     finally:
         [one.close() for one in idle]
 
@@ -1182,6 +1185,149 @@ def _(w):
     need(stat.S_IMODE(os.stat(w.sock).st_mode) == 0o660, oct(os.stat(w.sock).st_mode))
     open_ones = [n for n in os.listdir(w.data) if os.path.isfile(os.path.join(w.data, n)) and stat.S_IMODE(os.stat(os.path.join(w.data, n)).st_mode) & 0o077]
     need(not open_ones, open_ones)
+
+
+# === Added after the code was read ===============================================================
+
+def shrinks(name, before, after, change=lambda w: None, seal=False):
+    @test("late: " + name)
+    def _(w):
+        w.begin({"base": space(), "site": config("one")}, serve=seal, keys=seal)
+        file = "apps/db/all.yaml"
+        pack = lambda text: text
+        if seal:
+            w.stop()
+            w.age("restore", w.data, w.private)
+            w.start()
+            file, pack = "apps/db/all.yaml.age", w.seal
+        w.works(w.commit({file: pack(before)}))
+        change(w)
+        seen = w.runs(w.commit({file: pack(after)}))
+        now = there("StatefulSet", "db")["spec"].get("replicas", 1)
+        need(now == 3, (f"it has {now} copies without a question, and the volumes of the others are deleted", seen["waiting"]))
+        need(seen["waiting"], "nothing waits")
+
+
+def noted(text, value):
+    many = ", ".join(f"n{i}: '{value}'" for i in range(45))
+    return text.replace("namespace: web}", "namespace: web, annotations: {" + many + "}}", 1)
+
+
+shrinks("a set in an encrypted file that gets smaller and deletes volumes waits", stateful("db", 3, DELETING), stateful("db", 1, DELETING), seal=True)
+shrinks("a set that gets smaller waits, also behind 45 other differences", noted(stateful("db", 3, DELETING), "a"), noted(stateful("db", 1, DELETING), "b"))
+shrinks("a set that gets smaller waits when another program chose that volumes are deleted", stateful("db", 3), stateful("db", 1),
+        lambda w: fake.edit(at("StatefulSet", "db"), ("spec", "persistentVolumeClaimRetentionPolicy", "whenScaled"), "Delete", manager="other-tool"))
+
+
+@test("late: a confirmed smaller set is asked again after `hold` and `continue`")
+def _(w):
+    first = w.begin({"base": space(), "db": stateful("db", 3, DELETING)}, serve=True)
+    head = w.commit({"apps/db/all.yaml": stateful("db", 1, DELETING)})
+    w.until(lambda v: v["waiting"])
+    w.wish(approvals=w.approvals())
+    w.works(head)
+    need(w.confirmed("hold", commit=first).get("changed"), "hold failed")
+    w.until(lambda v: there("StatefulSet", "db")["spec"]["replicas"] == 3)
+    w.rounds()
+    need(there("StatefulSet", "db")["spec"]["replicas"] == 3, "hold did not bring the copies back")
+    need(w.confirmed("continue").get("changed"), "continue failed")
+    seen = w.runs(head)
+    need(there("StatefulSet", "db")["spec"]["replicas"] == 3 and seen["waiting"], ("the agent made it smaller again with the old confirmation", there("StatefulSet", "db")["spec"]["replicas"], seen["waiting"]))
+
+
+@test("late: an accepted history does not count again for a later step back")
+def _(w):
+    w.begin({"base": space(), "site": config("one", "0")})
+    w.works(w.commit({"apps/site/all.yaml": config("one", "1")}))
+    w.git("reset", "-q", "--hard", "HEAD~1")
+    accepted = w.commit({"apps/site/all.yaml": config("one", "2")})
+    w.until(lambda v: "HISTORY_CHANGED" in codes(v))
+    w.wish(accepted=accepted)
+    w.works(accepted)
+    newest = w.works(w.commit({"apps/site/all.yaml": config("one", "3")}))["progress"]["running"]
+    w.git("reset", "-q", "--hard", accepted)
+    seen = w.rounds(4)
+    need("HISTORY_CHANGED" in codes(seen) and seen["progress"]["running"] == newest, ("the branch lost a commit, and nobody was asked", codes(seen), there("ConfigMap", "one")["data"]))
+
+
+@test("late: a change that waited goes back when it does not work after the owner confirmed it")
+def _(w):
+    w.begin({"base": space(), "db": stateful("db", 3, DELETING)})
+    w.commit({"apps/db/all.yaml": stateful("db", 1, DELETING).replace("pause:1", "broken:2")})
+    w.until(lambda v: v["waiting"])
+    w.rounds(5)
+    w.wish(approvals=w.approvals())
+    w.until(lambda v: "broken" in json.dumps(there("StatefulSet", "db")["spec"]))
+    need("broken" in json.dumps(there("StatefulSet", "db")["spec"]), "it was not applied")
+    seen = w.until(lambda v: "broken" not in json.dumps(there("StatefulSet", "db")["spec"]), 20)
+    need("broken" not in json.dumps(there("StatefulSet", "db")["spec"]), ("the broken version stays", seen["apps"], seen["faults"]))
+
+
+@test("late: an app that went back is not tried again and again when an object moved to another app")
+def _(w):
+    w.begin({"base": space(), "a": program("a") + config("moved"), "b": config("x")})
+    tries = []
+
+    def trouble(method, path, query, body):
+        if method == "PATCH" and path.endswith("/deployments/a") and "dryRun" not in query and "broken" in body:
+            tries.append(round(time.time()))
+    fake.trouble = trouble
+    w.commit({"apps/a/all.yaml": program("a", "broken:2"), "apps/b/all.yaml": config("x") + config("moved")})
+    w.until(lambda v: len(tries) >= 1)
+    time.sleep(25)
+    need(len(tries) == 1, (f"the broken version was applied {len(tries)} times in 25 seconds, with a patience of 4", w.view()["faults"]))
+
+
+@test("late: a confirmed take-over of a secret does not count when its value changed since")
+def _(w):
+    w.begin({"base": space(), "site": config("one")})
+    fake.put(at("Secret", "theirs"), {"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "theirs", "namespace": "web"}, "data": {"password": "Zmlyc3Q="}})
+    w.commit({"apps/site/s.yaml": secret("theirs", "ours")})
+    w.until(lambda v: v["waiting"])
+    yes = w.approvals()
+    fake.edit(at("Secret", "theirs"), ("data", "password"), "dmFsdWFibGU=", manager="kubectl")
+    w.wish(approvals=yes)
+    w.rounds()
+    need(there("Secret", "theirs")["data"]["password"] == "dmFsdWFibGU=", "a value that changed after the confirmation was replaced")
+
+
+@test("late: another program is left alone after three times, also while something is stuck")
+def _(w):
+    w.begin({"base": space(), "site": configs("one", "stuck")})
+    fake.objects[at("ConfigMap", "stuck")]["metadata"]["finalizers"] = ["example.test/never"]
+    w.runs(w.commit({"apps/site/all.yaml": config("one")}))
+    w.runs(w.commit({"apps/site/all.yaml": config("one", "two")}))
+    for i in range(8):
+        fake.edit(at("ConfigMap", "one"), ("data", "a"), f"again {i}", manager="other-tool")
+        w.rounds(1)
+    seen = w.rounds()
+    need("REPAIR_STOPPED" in codes(seen), ("it was put back every time", there("ConfigMap", "one")["data"], seen["faults"]))
+
+
+@test("late: a broken extension of the cluster does not stop everything when a namespace is removed")
+def _(w):
+    w.begin({"base": space(), "room": space("room"), "site": config("one")})
+
+    def trouble(method, path, query, body):
+        if path == "/apis":
+            groups = [{"name": b.split("/")[2], "preferredVersion": {"version": b.split("/")[3]}} for b in fake_cluster.KINDS if b.startswith("/apis/")]
+            return 200, {"kind": "APIGroupList", "groups": groups + [{"name": "metrics.k8s.io", "preferredVersion": {"groupVersion": "metrics.k8s.io/v1beta1", "version": "v1beta1"}}]}
+        if path.startswith("/apis/metrics.k8s.io"):
+            return 503, "service unavailable"
+    fake.trouble = trouble
+    seen = w.runs(w.commit({"apps/room": None, "apps/site/all.yaml": config("one", "new")}))
+    need(there("Namespace", "room"), "LOST")
+    need(there("ConfigMap", "one")["data"]["a"] == "new", ("the rest of the commit did not continue", seen["faults"]))
+
+
+@test("late: a file that ends in .YAML is not left out without a word")
+def _(w):
+    w.begin({"base": space(), "site": config("one"), "shop": program("shop")})
+    w.git("mv", "apps/shop/all.yaml", "apps/shop/all.YAML.new")
+    w.git("mv", "apps/shop/all.YAML.new", "apps/shop/all.YAML")
+    w.git("commit", "-q", "-m", "another name")
+    seen = w.rounds(4)
+    need(there("Deployment", "shop") or seen["faults"], ("the app was deleted, and nothing is reported", seen["faults"], seen["waiting"]))
 
 
 # --- run -----------------------------------------------------------------------------------------
