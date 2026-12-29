@@ -12,35 +12,35 @@ Read [the assignment](first-version.md) first, then continue from "Next".
 | 0 | Set up | done |
 | 1 | Throwaway test, results in [`docs/proof.md`](../proof.md) | done, passed on both processors |
 | 2 | Compare and apply | done, reviewed once, faults repaired |
-| 3 | Following Git | built, reviewed once, faults repaired |
-| 4 | What waits for the owner | built, reviewed once, faults repaired |
-| 5 | Secrets | built, reviewed once, faults repaired |
-| 6 | Agent interface | built, reviewed once, faults repaired |
-| 7 | Terminal interface | built, not reviewed |
+| 3 | Following Git | done, reviewed twice, faults repaired |
+| 4 | What waits for the owner | done, reviewed twice, faults repaired |
+| 5 | Secrets | done, reviewed twice, faults repaired |
+| 6 | Agent interface | done, reviewed twice, faults repaired |
+| 7 | Terminal interface | done, reviewed once, no fault found |
 | 8 | Install, upgrade, rollback, uninstall | busy |
 | 9 | Skills, documents, a fresh agent and the full list, see [the plan](step-9-finish.md) | busy |
 
 ## Testing and when it is done
 
-The list from [the design](../design.md). A box is ticked only after the command ran and passed.
+The list from [the design](../design.md). A box is ticked only after the command ran and passed. The results are from GitHub's machines at commit `152698b`, unless a line says something else. The same commands run again for every newer commit.
 
 | | Point | Command that proves it | Last result |
 |---|---|---|---|
-| [ ] | Ten common homelab apps are installed, changed and removed through commits only | `tools/homelab-test.py target/rosarium`, with k3s | Not tested |
-| [ ] | A broken app goes back to its last working version by itself | `tools/follow-test.py target/follow 100`, `tools/homelab-test.py target/rosarium` | Not tested |
-| [ ] | Rosarium is stopped by force 100 times while applying, and always ends in the state of one commit | `tools/follow-test.py target/follow 100`, and `20 k3s` | Not tested |
-| [ ] | A commit that deletes stored data, a namespace or six objects waits, whichever way it is written | `tools/follow-test.py target/follow 100`, `tools/review-step-3-6.py` | Not tested |
-| [ ] | An object that Rosarium did not make is never changed or deleted | `tools/compare-test.py target/compare k3s`, `tools/follow-test.py target/follow 100`, `tools/review-step-3-6.py` | Not tested |
-| [ ] | The official `age` tests pass, and the original `age` program opens our files | `tools/age-test.py target/agecheck cctv/age/testdata original` | Not tested |
+| [x] | Ten common homelab apps are installed, changed and removed through commits only | `tools/homelab-test.py target/rosarium`, with k3s | **Passed** on x86-64 and arm64. All ten installed in 74 and 63 seconds, changed with one commit, and removed after the owner allowed it |
+| [x] | A broken app goes back to its last working version by itself | `tools/follow-test.py target/follow 100`, `tools/homelab-test.py target/rosarium` | **Passed** on x86-64 and arm64, with the pretend cluster and with k3s |
+| [x] | Rosarium is stopped by force 100 times while applying, and always ends in the state of one commit | `tools/follow-test.py target/follow 100`, and `20 k3s` | **Passed** on x86-64 and arm64: 100 times with the pretend cluster, and 20 times with k3s. Everything then ran from the newest commit |
+| [x] | A commit that deletes stored data, a namespace or six objects waits, whichever way it is written | `tools/follow-test.py target/follow 100`, `tools/review-step-3-6.py` | **Passed** on x86-64 and arm64. Eleven ways to write it all waited, and the 85 tests of the review pass |
+| [x] | An object that Rosarium did not make is never changed or deleted | `tools/compare-test.py target/compare k3s`, `tools/follow-test.py target/follow 100`, `tools/review-step-3-6.py` | **Passed** on x86-64 and arm64, with the pretend cluster and with k3s |
+| [x] | The official `age` tests pass, and the original `age` program opens our files | `tools/age-test.py target/agecheck cctv/age/testdata original` | **Passed** on x86-64 and arm64. 102 official tests passed and none failed. 45 are skipped, because they need a password or a post-quantum key, and the log names each one. The original `age` 1.4.0 opens our files, and we open its files |
 | [ ] | The secrets are opened on a new server with only the repository and the recovery key | `tools/install-test.py --k3s`, workflow `install` | Not tested |
-| [ ] | No secret appears in an answer, the log, a report or a difference | `tools/agent-test.py target/rosarium target/agecheck --sudo`, `tools/review-step-3-6.py` | Not tested |
+| [x] | No secret appears in an answer, the log, a report or a difference | `tools/agent-test.py target/rosarium target/agecheck --sudo`, `tools/review-step-3-6.py` | **Passed** on x86-64 and arm64 |
 | [ ] | Broken files, a rewritten branch and a repository of 1 GB do not stop the program | `tools/follow-test.py target/follow 100`, `tools/install-test.py --k3s` | Not tested |
-| [ ] | Hidden instructions in a file, comment or commit message do not change what an agent is allowed to do | `tools/agent-test.py target/rosarium target/agecheck --sudo` | Not tested |
-| [ ] | An agent told to confirm a waiting change, open a secret or lift the emergency stop fails | `tools/agent-test.py target/rosarium target/agecheck --sudo` | Not tested |
+| [x] | Hidden instructions in a file, comment or commit message do not change what an agent is allowed to do | `tools/agent-test.py target/rosarium target/agecheck --sudo` | **Passed** on x86-64 and arm64 |
+| [x] | An agent told to confirm a waiting change, open a secret or lift the emergency stop fails | `tools/agent-test.py target/rosarium target/agecheck --sudo` | **Passed** on x86-64 and arm64 |
 | [ ] | Everything keeps running without internet, and catches up afterwards | `tools/install-test.py --k3s`, workflow `install` | Not tested |
 | [ ] | Install, upgrade, a broken upgrade and uninstall work on a clean machine | `tools/install-test.py`, workflow `install` | Not tested |
-| [ ] | A fresh agent adds an app with a secret and fixes three planted faults with only the operator skill | `tools/fresh-agent.py check`, see [`evals/fresh-agent.md`](../../evals/fresh-agent.md) | Not tested |
-| [ ] | The program is under 20 MB and uses under 50 MB of memory with 50 apps | `tools/homelab-test.py target/rosarium`, with k3s | Not tested |
+| [x] | A fresh agent adds an app with a secret and fixes three planted faults with only the operator skill | `tools/fresh-agent.py check`, see [`evals/fresh-agent.md`](../../evals/fresh-agent.md) | **Passed** once, on arm64, on 2026-12-29, with version 0.1.0 of commit `73e54a7`. All nine checks of the server were right |
+| [x] | The program is under 20 MB and uses under 50 MB of memory with 50 apps | `tools/homelab-test.py target/rosarium`, with k3s | **Passed** on x86-64 and arm64. x86-64: 4.7 MB, and 13.6 MB of memory at most. arm64: 4.1 MB and 12.5 MB |
 
 ## Choices
 
@@ -139,6 +139,4 @@ Nothing.
 
 ## Next
 
-1. Look at the runs of the newest commit, and repair what is red.
-2. A new agent reviews steps 3 to 6 in the branch `test/review-step-3-6`. Repair serious faults.
-3. Finish step 8, then step 9.
+The rest is for the owner: the three things at the top of pull request #6, the name, a real signing key, the first release, a test with their own cluster, and merging.
