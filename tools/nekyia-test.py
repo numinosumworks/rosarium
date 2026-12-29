@@ -114,7 +114,7 @@ def get(host):
 
 
 def route():
-    return json.loads(kubectl("get", "httproute", "whoami", "-n", "whoami", "-o", "json"))
+    return json.loads(kubectl("get", "httproute", "whoami", "-n", "whoami", "-o", "json", "--show-managed-fields"))
 
 
 def git(*words):

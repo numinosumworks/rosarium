@@ -178,7 +178,8 @@ try:
     seen = until(lambda s: s["newest_commit"] == head and s["waiting"], 100)
     time.sleep(15)
     check("removing apps with stored data waits, and nothing is lost", volumes() == kept and all(answers(app) for app in STORED - {"backup"}), details())
-    for _ in range(5):
+    # Every app that loses data is a question of its own.
+    for _ in range(3 * len(APPS)):
         seen = until(lambda s: s["waiting"] or runs(head)(s), 200)
         if not seen["waiting"]:
             break
