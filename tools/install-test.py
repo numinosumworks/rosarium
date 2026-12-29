@@ -245,11 +245,11 @@ def as_before(value="one"):
 check("everything is healthy", as_before(), status())
 
 
-def follows(value):
+def follows(value, seconds=90):
     commit("value " + value, value)
     run("chown", "-R", "keeper", repo)
     rosarium("sync")
-    return wait(lambda: site() == value and status().get("healthy"))
+    return wait(lambda: site() == value and status().get("healthy"), seconds)
 
 
 # Crashes.
@@ -320,7 +320,10 @@ if K3S:
     for number in range(20):
         with open(os.path.join(repo, f"photos/{number}.raw"), "wb") as file:
             file.write(os.urandom(52_000_000))
-    check("a repository of 1 GB is followed", follows("big") and int(run("du", "-sm", DATA + "/repository.git").stdout.split()[0]) > 1000, (status(), run("du", "-sm", DATA + "/repository.git").stdout))
+    # How long it takes is measured, not promised. The server that packs it runs on the same machine.
+    began = time.time()
+    check("a repository of 1 GB is followed", follows("big", 900) and int(run("du", "-sm", DATA + "/repository.git").stdout.split()[0]) > 1000, (status(), run("du", "-sm", DATA + "/repository.git").stdout))
+    print(f"      that took {time.time() - began:.0f} seconds", flush=True)
     peak = int(run("systemctl", "show", "--property=MemoryPeak", "--value", "rosarium").stdout.strip())
     print(f"      the service with git used at most {peak // 1_000_000} MB, with the files that the system keeps in memory", flush=True)
     check("and the next small commit too", follows("three"), status())
@@ -404,8 +407,10 @@ answer = confirmed("follow", address, "main")
 public = next((step["action"] for step in answer.get("next", []) if "ssh-ed25519" in step["action"]), "")
 with open(allowed, "w") as file:
     file.write('restrict,command="git-upload-pack \'%s\'" %s\n' % (repo, public[public.index("ssh-ed25519"):]))
-rosarium("sync")
-wait(lambda: status()["waiting"])
+check("the new server follows the repository, and says so while it still reads it", answer.get("changed") and wait(lambda: status().get("repository") == address, 10), (answer, status()))
+began = time.time()
+wait(lambda: status()["waiting"], 900)
+print(f"      the first reading took {time.time() - began:.0f} seconds", flush=True)
 answer = confirmed("confirm", str((status()["waiting"] or [{"number": 0}])[0]["number"]))
 check("the app is back", answer.get("changed") and wait(lambda: site() == "five" and status().get("healthy")), (answer, status()))
 check("and its secret has the same value as before", opened and (cluster.get(LOGIN) or {}).get("data") == opened, "the values differ")

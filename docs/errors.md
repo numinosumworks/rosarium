@@ -35,7 +35,7 @@ Every answer that is not `ok`, and every fault, has a fixed code, a plain cause 
 | Code | Meaning | What to do |
 |---|---|---|
 | `NOT_SET_UP` | No repository or no cluster was chosen yet | The owner runs the command in `next` |
-| `STARTING` | Rosarium has just started and has not compared the cluster yet | Ask again in a few seconds |
+| `STARTING` | Rosarium has just started and has not compared the cluster yet, or it reads a repository for the first time | Ask again in a few seconds. A large repository takes some minutes |
 | `CLUSTER_UNREACHABLE` | The cluster does not answer or has a fault, so nothing can be applied | Check that the cluster runs |
 | `CLUSTER_NOT_SUITABLE` | `connect` cannot use this cluster or this configuration | Do what the cause says. It needs an address, an authority and a token |
 | `DATA_UNREADABLE` | A file in the data folder cannot be read or changed | The owner checks the folder and the free space |

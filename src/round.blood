@@ -199,6 +199,11 @@ priv fn look_at_branch(data: str, from: Followed, pace: Pace, w: Wishes, mut p: 
 priv fn do_round(data: str, pace: Pace, mut p: Progress, mut m: Memory, with_fetch: bool, is_connected: bool) needs { Cluster, OwnList, Hub, Log, std.sys.Process, std.sys.Fs, std.sys.Clock } {
     let before = Hub.view()
     let view = View { apps: before.apps.clone(), changes: before.changes.clone(), compared: before.compared, is_connected, rounds: before.rounds + 1 }
+    // Reading a large repository for the first time takes minutes. Nobody should think that it was not chosen.
+    let source = read_state<Followed>("$data/$SOURCE_FILE") ?? .None
+    if source is .Some(from) {
+        if source != before.source { Hub.set_view(View { source: .Some(from.clone()), is_connected, rounds: before.rounds, faults: if before.rounds == 0 { [] } else { [Fault { code: "STARTING", cause: "The repository is read for the first time. A large one takes some minutes", about: "repository", next: [read_step("status")] }] } }) }
+    }
     try { round_inner(data, pace, mut p, mut m, with_fetch, mut view)? } catch {
         Unreachable { why } => {
             m.was_away = true

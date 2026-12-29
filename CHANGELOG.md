@@ -19,6 +19,7 @@ The first version, for homelabs only.
 
 ### Known limits
 
+- While `git` reads a very large commit, changes by hand are not put back. Reading ends after 30 minutes at most.
 - During an emergency stop, a broken app does not go back by itself.
 - Going back does not undo what a new version did to its own database.
 - The secrets use X25519 keys, which newer versions of `age` call legacy.
