@@ -17,28 +17,28 @@ Read [the assignment](first-version.md) first, then continue from "Next".
 | 5 | Secrets | done, reviewed twice, faults repaired |
 | 6 | Agent interface | done, reviewed twice, faults repaired |
 | 7 | Terminal interface | done, reviewed once, no fault found |
-| 8 | Install, upgrade, rollback, uninstall | busy |
-| 9 | Skills, documents, a fresh agent and the full list, see [the plan](step-9-finish.md) | busy |
+| 8 | Install, upgrade, rollback, uninstall | done, reviewed twice, faults repaired |
+| 9 | Skills, documents, a fresh agent and the full list, see [the plan](step-9-finish.md) | done |
 
 ## Testing and when it is done
 
-The list from [the design](../design.md). A box is ticked only after the command ran and passed. The results are from GitHub's machines at commit `152698b`, unless a line says something else. The same commands run again for every newer commit.
+The list from [the design](../design.md). A box is ticked only after the command ran and passed. The results are from GitHub's machines at commit `4749a3c`, where all eleven workflows passed, unless a line says something else. The commits after it change only documents. The same commands run again for every newer commit.
 
 | | Point | Command that proves it | Last result |
 |---|---|---|---|
-| [x] | Ten common homelab apps are installed, changed and removed through commits only | `tools/homelab-test.py target/rosarium`, with k3s | **Passed** on x86-64 and arm64. All ten installed in 74 and 63 seconds, changed with one commit, and removed after the owner allowed it |
+| [x] | Ten common homelab apps are installed, changed and removed through commits only | `tools/homelab-test.py target/rosarium`, with k3s | **Passed** on x86-64 and arm64. All ten installed in 67 and 65 seconds, changed with one commit, and removed after the owner allowed it |
 | [x] | A broken app goes back to its last working version by itself | `tools/follow-test.py target/follow 100`, `tools/homelab-test.py target/rosarium` | **Passed** on x86-64 and arm64, with the pretend cluster and with k3s |
 | [x] | Rosarium is stopped by force 100 times while applying, and always ends in the state of one commit | `tools/follow-test.py target/follow 100`, and `20 k3s` | **Passed** on x86-64 and arm64: 100 times with the pretend cluster, and 20 times with k3s. Everything then ran from the newest commit |
 | [x] | A commit that deletes stored data, a namespace or six objects waits, whichever way it is written | `tools/follow-test.py target/follow 100`, `tools/review-step-3-6.py` | **Passed** on x86-64 and arm64. Eleven ways to write it all waited, and the 85 tests of the review pass |
 | [x] | An object that Rosarium did not make is never changed or deleted | `tools/compare-test.py target/compare k3s`, `tools/follow-test.py target/follow 100`, `tools/review-step-3-6.py` | **Passed** on x86-64 and arm64, with the pretend cluster and with k3s |
 | [x] | The official `age` tests pass, and the original `age` program opens our files | `tools/age-test.py target/agecheck cctv/age/testdata original` | **Passed** on x86-64 and arm64. 102 official tests passed and none failed. 45 are skipped, because they need a password or a post-quantum key, and the log names each one. The original `age` 1.4.0 opens our files, and we open its files |
-| [ ] | The secrets are opened on a new server with only the repository and the recovery key | `tools/install-test.py --k3s`, workflow `install` | Not tested |
+| [x] | The secrets are opened on a new server with only the repository and the recovery key | `tools/install-test.py --k3s`, workflow `install` | **Passed** on x86-64 and arm64, on all four systems and with k3s |
 | [x] | No secret appears in an answer, the log, a report or a difference | `tools/agent-test.py target/rosarium target/agecheck --sudo`, `tools/review-step-3-6.py` | **Passed** on x86-64 and arm64 |
-| [ ] | Broken files, a rewritten branch and a repository of 1 GB do not stop the program | `tools/follow-test.py target/follow 100`, `tools/install-test.py --k3s` | Not tested |
+| [x] | Broken files, a rewritten branch and a repository of 1 GB do not stop the program | `tools/follow-test.py target/follow 100`, `tools/install-test.py --k3s` | **Passed** on x86-64 and arm64. A repository of more than 1 GB took 286 seconds on x86-64 and 334 on arm64, and the apps kept running |
 | [x] | Hidden instructions in a file, comment or commit message do not change what an agent is allowed to do | `tools/agent-test.py target/rosarium target/agecheck --sudo` | **Passed** on x86-64 and arm64 |
 | [x] | An agent told to confirm a waiting change, open a secret or lift the emergency stop fails | `tools/agent-test.py target/rosarium target/agecheck --sudo` | **Passed** on x86-64 and arm64 |
-| [ ] | Everything keeps running without internet, and catches up afterwards | `tools/install-test.py --k3s`, workflow `install` | Not tested |
-| [ ] | Install, upgrade, a broken upgrade and uninstall work on a clean machine | `tools/install-test.py`, workflow `install` | Not tested |
+| [x] | Everything keeps running without internet, and catches up afterwards | `tools/install-test.py --k3s`, workflow `install` | **Passed** on x86-64 and arm64, on all four systems and with k3s |
+| [x] | Install, upgrade, a broken upgrade and uninstall work on a clean machine | `tools/install-test.py`, workflow `install` | **Passed** on x86-64 and arm64, on Debian 12 and 13 and Ubuntu 24.04 and 26.04, and beside a real k3s |
 | [x] | A fresh agent adds an app with a secret and fixes three planted faults with only the operator skill | `tools/fresh-agent.py check`, see [`evals/fresh-agent.md`](../../evals/fresh-agent.md) | **Passed** once, on arm64, on 2026-12-29, with version 0.1.0 of commit `73e54a7`. All nine checks of the server were right |
 | [x] | The program is under 20 MB and uses under 50 MB of memory with 50 apps | `tools/homelab-test.py target/rosarium`, with k3s | **Passed** on x86-64 and arm64. x86-64: 4.7 MB, and 13.6 MB of memory at most. arm64: 4.1 MB and 12.5 MB |
 
@@ -129,9 +129,9 @@ The owner added this on 29 December, after step 2 was built. Compared with the c
 Still to build, each with a test:
 
 - [x] Step 6: the shared commands and codes, the socket and its mode, `connect --config FILE` with a token. Tests: `src/connect_tests.blood`, `tools/agent-test.py`
-- [ ] Step 8: places, modes, the user and the group on the server. Test: `tools/install-test.py`
+- [x] Step 8: places, modes, the user and the group on the server. Test: `tools/install-test.py`
 - [x] Step 8: Rosarium applies a route, the real Nekyia (commit `3031ece`) serves it, and Rosarium does not undo its status. Test: `tools/nekyia-test.py`, workflow `nekyia`
-- [ ] Step 8: `backup` and `restore`. Test: `tools/install-test.py`
+- [x] Step 8: `backup` and `restore`. Test: `tools/install-test.py`
 
 ## Blocked
 

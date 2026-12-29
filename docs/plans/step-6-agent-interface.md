@@ -9,6 +9,6 @@ Follows the design, "Tools for agents" and "Emergency stop", and rule L8. The so
 - [x] `connect`, which finds k3s by itself, and `connect --config FILE` with a token: `src/connect.blood`
 - [x] `report` without names, addresses and values: `src/report.blood`
 - [x] An agent that wants more than it may: `tools/agent-test.py`, with the owner on GitHub's machines
-- [ ] `connect` on a server with k3s, and `follow` over `ssh`: both need a real server, so they are tested in step 8
+- [x] `connect` on a server with k3s, and `follow` over `ssh`: both need a real server, so they are tested in step 8
 
 The tools never touch the cluster. They write a wish to a file and wake the round, so what waits is still decided in one place.
