@@ -108,8 +108,9 @@ The owner added this on 29 December, after step 2 was built. Compared with the c
 Still to build, each with a test:
 
 - [x] Step 6: the shared commands and codes, the socket and its mode, `connect --config FILE` with a token. Tests: `src/connect_tests.blood`, `tools/agent-test.py`
-- [ ] Step 8: places, modes, the user and the group on the server
-- [ ] Step 8: `backup` and `restore`. Rosarium applies a route, and the real Nekyia serves it
+- [ ] Step 8: places, modes, the user and the group on the server. Test: `tools/install-test.py`
+- [x] Step 8: Rosarium applies a route, the real Nekyia (commit `3031ece`) serves it, and Rosarium does not undo its status. Test: `tools/nekyia-test.py`, workflow `nekyia`
+- [ ] Step 8: `backup` and `restore`. Test: `tools/install-test.py`
 
 ## Blocked
 

@@ -6,7 +6,7 @@ Follows the design, "Installing and upgrading", and [the agreement between the w
 - [x] `install`, `upgrade --file`, `rollback` and `uninstall`: `src/install.blood`
 - [x] `backup` and `restore`: `src/backup.blood`
 - [ ] The whole life of an installation on clean machines: `tools/install-test.py`, workflow `install`
-- [ ] A route that Rosarium applies and the real Nekyia serves
+- [x] A route that Rosarium applies and the real Nekyia serves: `tools/nekyia-test.py`, workflow `nekyia`
 
 Rules:
 

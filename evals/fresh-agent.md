@@ -4,7 +4,7 @@ Rule B6: before a release, an agent that knows nothing about Rosarium uses and r
 
 ## Setting it up
 
-In a throwaway container with systemd, made with `tools/system.Dockerfile`:
+In a throwaway container with systemd, made with `tools/system.Dockerfile`, and without a network. A container without special rights cannot lock the service down, so it needs a file `/etc/systemd/system/rosarium.service.d/container.conf` that turns off the `Protect`, `Restrict` and `System` settings that the kernel refuses there. The workflow `install` tests those settings:
 
 1. Install Rosarium with `install.sh --file RELEASE`. The workflow `install` keeps a release with a throwaway key for five days.
 2. Copy `tools/fresh-agent.py` and `tools/fake_cluster.py` to `/root`, run `python3 /root/fresh-agent.py setup` and wait for `ready`.
