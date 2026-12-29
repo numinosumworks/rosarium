@@ -11,11 +11,11 @@ Read [the assignment](first-version.md) first, then continue from "Next".
 |---|---|---|
 | 0 | Set up | done |
 | 1 | Throwaway test, results in [`docs/proof.md`](../proof.md) | done, passed on both processors |
-| 2 | Compare and apply | busy |
-| 3 | Following Git | open |
-| 4 | What waits for the owner | open |
-| 5 | Secrets | open |
-| 6 | Agent interface | open |
+| 2 | Compare and apply | built, a review of steps 1 and 2 is busy |
+| 3 | Following Git | built, not reviewed |
+| 4 | What waits for the owner | built, not reviewed |
+| 5 | Secrets | built, not reviewed |
+| 6 | Agent interface | busy |
 | 7 | Terminal interface | open |
 | 8 | Install, upgrade, rollback, uninstall | open |
 | 9 | Skills, documents, a fresh agent and the full list | open |
@@ -48,11 +48,17 @@ The list from [the design](../design.md). A box is ticked only after the command
 |---|---|
 | The work follows the assignment from the open pull request #5, and this branch starts from its commit `41c9db4` | The file was not on `main` when the work started, but the owner's message named it and said that it holds the owner's decisions. **Pull request #5 is still the owner's to merge** |
 | X25519 keys, although `age` 1.4 calls them legacy | The assignment decided it, and Blood has no ML-KEM. **The owner should read [proposed decision 0006](../adr/0006-x25519-keys-for-now.md)** |
-
 | Rule L8 is followed as it is in the owner's pull request #7 of the `.github` repository, commit `9f8e13a` | The owner said during the work that it is approved, but it was not on `main` yet. **Pull request #7 is still the owner's to merge** |
 | What happens to a field that a file names and another program changes, see [proposed decision 0007](../adr/0007-which-fields-are-rosariums.md) | The agreement and the design say different things about it |
-
 | `tools/__pycache__/fake_cluster.cpython-315.pyc` stays in the repository | I committed it by mistake. A safety hook on the Mac refused `git rm --cached` twice, so I stopped trying. **The owner can remove it.** It has no effect |
+| Apps are the folders `apps/NAME/` of the repository | The design names no layout, and an app needs a name to go back on its own |
+| A field that was added with `kubectl` is removed, but `kubectl rollout restart` stays, and `kubectl scale` stays when the files have no `replicas` | Both are normal work and lose nothing |
+| A new app that never worked stays as it is | There is nothing to go back to, and its objects help to find the fault |
+| Restoring makes the recovery key an extra opening key of the new server, beside a new key of its own | Old files must open, and new ones must not depend on the old server |
+| `connect` gives Rosarium's account all rights in the cluster | Files can name every kind of object, also roles. The preview says so |
+| `sync` needs no confirmation and does not count for the limit | It does nothing that would not happen within a minute |
+
+One thing to know: `.claude/settings.json` refuses `git push` to `main` with patterns that a command can be written around. It is the owner's file, so it is unchanged.
 
 ## The agreement between the works (L8)
 
@@ -66,7 +72,8 @@ The owner added this on 29 December, after step 2 was built. Compared with the c
 
 Still to build, each with a test:
 
-- [ ] Step 6: places, modes and groups on the server, the shared commands and codes, `connect --config FILE` with a token
+- [x] Step 6: the shared commands and codes, the socket and its mode, `connect --config FILE` with a token. Tests: `src/connect_tests.blood`, `tools/agent-test.py`
+- [ ] Step 8: places, modes, the user and the group on the server
 - [ ] Step 8: `backup` and `restore`. Rosarium applies a route, and the real Nekyia serves it
 
 ## Blocked
@@ -75,4 +82,7 @@ Nothing.
 
 ## Next
 
-Step 2, see `step-2-compare-and-apply.md` when it exists.
+1. Look at the runs `follow`, `compare` and `agent` of the newest commit, and repair what is red.
+2. Read `docs/plans/review-step-2.md` in the branch `test/review-step-2`, and repair serious faults.
+3. A new agent reviews steps 3 to 6.
+4. Step 7, the terminal interface.
