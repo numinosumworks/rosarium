@@ -7,6 +7,7 @@ const MANAGER: str = "rosarium"
 @derive(std.Eq, std.Show)
 pub struct Unreachable { why: str }
 
+/// `method` is GET, DELETE, PATCH for server-side apply, or JSON-PATCH.
 pub struct Question { method: str, path: str, body: str = "" }
 pub struct Answer { status: u16, body: Vec<u8> }
 
@@ -37,6 +38,7 @@ pub layer Cluster.Live(access: Access): Cluster needs { http.Client } {
             let url = "${access.server}${q.path}"
             let request = match q.method {
                 "PATCH" => http.ClientRequest.patch(url).with_header("Content-Type", "application/apply-patch+yaml")?.with_bytes_body(std.bytes.of_str(q.body)),
+                "JSON-PATCH" => http.ClientRequest.patch(url).with_header("Content-Type", "application/json-patch+json")?.with_bytes_body(std.bytes.of_str(q.body)),
                 "DELETE" => http.ClientRequest.delete(url).with_header("Content-Type", "application/json")?.with_bytes_body(std.bytes.of_str(q.body)),
                 _ => http.ClientRequest.get(url),
             }

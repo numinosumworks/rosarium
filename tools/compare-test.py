@@ -140,6 +140,15 @@ edit("ConfigMap", "site", ("data", "a"), "by hand")
 seen = rosarium("apply")
 check("a change by hand is shown and put back", actions(seen) == [("Change", "ConfigMap", "site")] and seen["changes"][0]["differences"] == [{"at": "data.a", "before": "by hand", "after": "one"}] and get("ConfigMap", "site")["data"]["a"] == "one", seen)
 
+edit("ConfigMap", "site", ("data", "extra"), "added by hand")
+edit("ConfigMap", "site", ("metadata", "annotations", "note"), "by hand")
+seen = rosarium("apply")
+found = get("ConfigMap", "site")
+check("what somebody added by hand is shown and removed", actions(seen) == [("Change", "ConfigMap", "site")] and {"at": "data.extra", "before": "added by hand", "after": "nothing"} in seen["changes"][0]["differences"] and found["data"] == {"a": "one"}
+      and "note" not in found["metadata"].get("annotations", {}), (seen, found))
+check("and it says what changed it", seen["changes"][0]["by"].startswith("kubectl"), seen)
+check("and that happens once", actions(rosarium("apply")) == [])
+
 folder(site=program("site", 2) + SERVICE + config("site", "b: two") + SPACE, other=config("other"))
 seen = rosarium("apply")
 check("a changed file changes only its object", sorted(actions(seen)) == [("Change", "ConfigMap", "site"), ("Change", "Deployment", "site")] and get("ConfigMap", "site")["data"] == {"b": "two"} and get("Deployment", "site")["spec"]["replicas"] == 2, seen)

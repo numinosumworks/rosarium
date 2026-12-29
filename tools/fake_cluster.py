@@ -39,6 +39,22 @@ def is_named(value):
     return isinstance(value, list) and bool(value) and all(isinstance(one, dict) and "name" in one for one in value)
 
 
+def nested(places):
+    """Places as the cluster writes them in `fieldsV1`."""
+    out = {}
+    for path in places:
+        at = out
+        for part in path:
+            at = at.setdefault('k:{"name":"' + part[1:-1] + '"}' if part.startswith("[") else "f:" + part, {})
+    return out
+
+
+def places_of(nest, path=()):
+    if not nest:
+        return {path}
+    return {p for key, one in nest.items() if key != "." for p in places_of(one, path + (("[" + json.loads(key[2:])["name"] + "]") if key.startswith("k:") else key[2:],))}
+
+
 def read(value, path):
     for part in path:
         if part.startswith("[") and isinstance(value, list):
@@ -99,7 +115,7 @@ class Cluster:
             meta.setdefault("name", path.split("/")[-1])
             if old is None or new:
                 meta["uid"], meta["creationTimestamp"] = str(uuid.uuid4()), time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-                meta["managedFields"] = [{"manager": manager, "operation": "Update", "fieldsV1": sorted(map(list, fields(value)))}]
+                meta["managedFields"] = [entry(manager, "Update", value["apiVersion"], fields(value))]
             self.store(path, value)
 
     def edit(self, path, place, new, manager="kubectl-edit"):
@@ -109,8 +125,8 @@ class Cluster:
             write(value, place, new)
             owners = value["metadata"].setdefault("managedFields", [])
             for m in owners:
-                m["fieldsV1"] = [p for p in m["fieldsV1"] if tuple(p) != tuple(place)]
-            owners.append({"manager": manager, "operation": "Update", "fieldsV1": [list(place)]})
+                m["fieldsV1"] = nested(places_of(m["fieldsV1"]) - {tuple(place)})
+            owners.append(entry(manager, "Update", value["apiVersion"], {tuple(place)}))
             self.store(path, value)
 
     def get(self, path):
@@ -181,6 +197,8 @@ class Cluster:
                 found = self.list_at(path)
                 # For a group that it does not know, a real cluster answers with plain text.
                 return (200, found) if found else (404, status(404, "not found") if any(path.startswith(b + "/") for b in KINDS) else "404 page not found")
+            if method == "PATCH" and body.startswith("["):
+                return self.patch_owners(path, json.loads(body))
             if method == "PATCH":
                 return self.patch(path, query, json.loads(body))
             if method == "DELETE":
@@ -211,6 +229,17 @@ class Cluster:
             for p in [p for p in self.objects if f"/namespaces/{name}/" in p]:
                 self.objects.pop(p, None)
 
+    def patch_owners(self, path, steps):
+        """The only JSON patch that Rosarium sends: other owners for the same fields."""
+        one = self.objects.get(path)
+        if one is None:
+            return 404, status(404, "not found")
+        if [s["path"] for s in steps] != ["/metadata/resourceVersion", "/metadata/managedFields"] or steps[0]["value"] != one["metadata"]["resourceVersion"]:
+            return 409, status(409, "the test failed")
+        one["metadata"]["managedFields"] = steps[1]["value"]
+        self.store(path, one)
+        return 200, one
+
     def patch(self, path, query, body):
         parts = path.split("/")
         base = "/".join(parts[:3] if parts[1] == "api" else parts[:4])
@@ -240,20 +269,20 @@ class Cluster:
         for m in owners:
             if m is mine:
                 continue
-            taken = {tuple(p) for p in m["fieldsV1"]} & wanted
+            taken = places_of(m["fieldsV1"]) & wanted
             different = {p for p in taken if read(old, p) != read(body, p)}
             if different and not force:
                 return 409, status(409, f"conflict with {m['manager']}")
-            m["fieldsV1"] = [p for p in m["fieldsV1"] if tuple(p) not in different]
-        others = {tuple(p) for m in owners if m is not mine for p in m["fieldsV1"]}
-        for p in {tuple(p) for p in mine["fieldsV1"]} - wanted - others if mine else []:
+            m["fieldsV1"] = nested(places_of(m["fieldsV1"]) - different)
+        others = {p for m in owners if m is not mine for p in places_of(m["fieldsV1"])}
+        for p in places_of(mine["fieldsV1"]) - wanted - others if mine else []:
             remove(new, p)
         for p in sorted(wanted):
             write(new, p, read(body, p))
         if mine is None:
-            mine = {"manager": manager, "operation": "Apply"}
+            mine = entry(manager, "Apply", body["apiVersion"], wanted)
             owners.append(mine)
-        mine["fieldsV1"] = sorted(map(list, wanted))
+        mine["fieldsV1"] = nested(wanted)
         new["metadata"]["managedFields"] = [m for m in owners if m["fieldsV1"]]
         for place in {"Deployment": [("spec", "selector")], "StatefulSet": [("spec", "selector"), ("spec", "volumeClaimTemplates")], "Job": [("spec", "template")], "PersistentVolumeClaim": [("spec", "storageClassName"), ("spec", "accessModes")]}.get(kind[0], []):
             if old and read(old, place) != read(new, place):
@@ -337,6 +366,10 @@ class Cluster:
             except OSError:
                 pass
         self.sockets.clear()
+
+
+def entry(manager, operation, version, places):
+    return {"manager": manager, "operation": operation, "apiVersion": version, "fieldsType": "FieldsV1", "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "fieldsV1": nested(places)}
 
 
 def status(code, message, field=None):

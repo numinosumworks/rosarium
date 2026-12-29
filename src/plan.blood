@@ -41,6 +41,10 @@ pub struct Change {
     differences: Vec<Difference> = [],
     /// What the cluster could not check beforehand.
     note: str = "",
+    /// The program that changed the object last, besides Rosarium.
+    by: str = "",
+    /// Whether people added fields that are not in the file. They are removed, too.
+    has_extra: bool = false,
 }
 
 /// What a comparison found. `own` is the list of own objects, after what is gone was removed.
@@ -210,12 +214,16 @@ priv fn compare_one(o: Object, place: Option<Kind>, all: Vec<Object>, mut own: V
         is_mine = is_own(own[i], now)
         if is_mine { own[i].uid = change.uid.clone() }
     }
+    change.by = last_manager(now)
     let answer = Cluster.ask(Question { method: "PATCH", path: "$path?dryRun=All&fieldManager=$MANAGER&force=true", body: body_of(o, o.id.name, o.id.space, change.uid) })?
     let after = json_answer(answer)?
     if answer.status == 409 { fail Unreachable { why: "${name_of(o.id)} changed while it was compared" } }
     if answer.status != 200 { fail invalid(o, refusal_of(answer.status, after, change.is_secret)) }
     let found = differences(comparable(now), comparable(after))
-    if is_mine && found.is_empty() && managed_fields(now) == managed_fields(after) { return .None }
+    let extra = extra_fields(after, o.version)
+    if is_mine && found.is_empty() && extra.is_empty() && managed_fields(now) == managed_fields(after) { return .None }
+    change.has_extra = !extra.is_empty()
+    for e in extra { if found.len() < MAX_DIFFERENCES { found.push(e.clone()) } }
     change.action = if is_mine { .Change } else { .Take }
     change.differences = if change.is_secret { hide(found) } else { found }
     .Some(change)
@@ -275,6 +283,7 @@ fn apply_change(c: Change, objects: Vec<Object>, mut kinds: Kinds, mut own: Vec<
         if c.id.kind == "CustomResourceDefinition" { wait_for_type(path, mut kinds)? }
         return
     }
+    if c.has_extra { claim_extra(path, c)? }
     let answer = Cluster.ask(Question { method: "PATCH", path: "$path?fieldManager=$MANAGER&force=true", body: body_of(o, c.id.name, c.id.space, c.uid) })?
     if answer.status == 409 || answer.status == 404 { fail Unreachable { why: "${name_of(c.id)} changed while it was applied" } }
     if answer.status != 200 { fail NotDone { code: "FILE_INVALID", why: "${name_of(c.id)}: ${refusal_of(answer.status, json_answer(answer)?, c.is_secret)}" } }

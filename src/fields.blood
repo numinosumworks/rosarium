@@ -1,0 +1,102 @@
+namespace rosarium
+
+// Which fields belong to whom, as the cluster writes it in `metadata.managedFields`: nested objects
+// with names such as `f:spec`, and `k:{"name":"web"}` for a member of a list.
+
+/// Whether an entry of `managedFields` is from a person at a keyboard. `kubectl rollout restart` only
+/// writes the time of the restart, and removing that would restart the app again.
+priv fn is_by_hand(entry: std.json.Value) -> bool {
+    let name = text_in(entry, ["manager"])
+    name.starts_with("kubectl") && name != "kubectl-rollout" && text_in(entry, ["operation"]) == "Update" && text_in(entry, ["subresource"]) == ""
+}
+
+/// The fields that people added, and that no file has. Server-side apply alone would leave them.
+fn extra_fields(value: std.json.Value, version: str) -> Vec<Difference> {
+    let mine = managed_fields(value)
+    let found: Vec<Difference> = []
+    for m in list_in(value, ["metadata", "managedFields"]) {
+        if is_by_hand(m) && is_same_version(m, version) { add_extra(mine, value_in(m, ["fieldsV1"]), value, "", mut found) }
+    }
+    found
+}
+
+priv fn is_same_version(entry: std.json.Value, version: str) -> bool {
+    let full = text_in(entry, ["apiVersion"])
+    full == version || full.ends_with("/$version")
+}
+
+priv fn add_extra(mine: std.json.Value, theirs: std.json.Value, now: std.json.Value, at: str, mut found: Vec<Difference>) {
+    for key in names_in(theirs) {
+        if key == "." || found.len() >= MAX_DIFFERENCES { continue }
+        let inner = value_in(theirs, [key.clone()])
+        let own = value_in(mine, [key.clone()])
+        // A field that is Rosarium's as a whole has nothing extra in it.
+        if own.is_object() && own.len() == 0 { continue }
+        let (value, place) = step_into(now, key, at)
+        if value.is_null() { continue }
+        if inner.len() == 0 { found.push(Difference { at: visible(place), before: shown(value), after: "nothing" }) } else { add_extra(own, inner, value, place, mut found) }
+    }
+}
+
+/// The value behind one name of `managedFields`, and how its place is written for people.
+priv fn step_into(now: std.json.Value, key: str, at: str) -> (std.json.Value, str) {
+    let rest = if key.len() > 2 { key[2..].clone() } else { "" }
+    if key.starts_with("f:") { return (value_in(now, [rest.clone()]), if at == "" { rest } else { "$at.$rest" }) }
+    if key.starts_with("k:") {
+        let wanted = std.json.Value.parse(rest) catch { std.json.Bad { .. } => .Null }
+        for one in list_in(now, []) {
+            if names_in(wanted).all({ n => value_in(one, [n.clone()]) == value_in(wanted, [n.clone()]) }) { return (one.clone(), "$at[${text_in(one, ["name"])}]") }
+        }
+        return (.Null, at.clone())
+    }
+    // A value in a set of values.
+    if key.starts_with("v:") { return (std.json.Value.parse(rest) catch { std.json.Bad { .. } => .Null }, "$at[]") }
+    (.Null, at.clone())
+}
+
+/// The program that changed the object last, besides Rosarium and the cluster's own status.
+fn last_manager(value: std.json.Value) -> str {
+    let name: str = ""
+    let time: str = ""
+    for m in list_in(value, ["metadata", "managedFields"]) {
+        if text_in(m, ["manager"]) == MANAGER || text_in(m, ["subresource"]) != "" { continue }
+        let at = text_in(m, ["time"])
+        if name == "" || at >= time {
+            name = visible(shorten(text_in(m, ["manager"]), 60))
+            time = at
+        }
+    }
+    name
+}
+
+/// Both sets of fields together.
+priv fn join_fields(a: std.json.Value, b: std.json.Value) -> std.json.Value {
+    if !a.is_object() { return b.clone() }
+    let all = a.clone()
+    for key in names_in(b) { all = with_member(all, key, .Some(join_fields(value_in(a, [key.clone()]), value_in(b, [key.clone()])))) }
+    all
+}
+
+/// Says in the cluster that the fields of people are Rosarium's. The next apply then removes those
+/// that are in no file. No value changes here, and it only works while the object is as it was read.
+fn claim_extra(path: str, c: Change) needs { Cluster } fails { Unreachable } {
+    let (status, now) = ask_json(path)?
+    if status != 200 || text_in(now, ["metadata", "uid"]) != c.uid { return }
+    let mine = managed_fields(now)
+    let entries: Vec<std.json.Value> = []
+    let own: std.json.Value = .Null
+    for m in list_in(now, ["metadata", "managedFields"]) {
+        if is_by_hand(m) && is_same_version(m, c.version) {
+            mine = join_fields(mine, value_in(m, ["fieldsV1"]))
+            if own.is_null() { own = m.clone() }
+        } else if text_in(m, ["manager"]) == MANAGER && text_in(m, ["operation"]) == "Apply" && text_in(m, ["subresource"]) == "" {
+            own = m.clone()
+        } else { entries.push(m.clone()) }
+    }
+    own = with_member(with_member(with_member(own, "manager", .Some(text_value(MANAGER))), "operation", .Some(text_value("Apply"))), "fieldsV1", .Some(mine))
+    entries.push(own)
+    let version = std.json.encode(text_in(now, ["metadata", "resourceVersion"]))
+    let body = "[{\"op\":\"test\",\"path\":\"/metadata/resourceVersion\",\"value\":$version},{\"op\":\"replace\",\"path\":\"/metadata/managedFields\",\"value\":${list_value(entries).encode()}}]"
+    // When it fails, the fields stay, and the next comparison shows them again.
+    let _ = Cluster.ask(Question { method: "JSON-PATCH", path: "$path?fieldManager=$MANAGER", body })?
+}

@@ -12,6 +12,9 @@
 - **What cannot be changed in place,** such as the selector of a Deployment, makes the commit invalid. Rosarium never deletes an object to change it.
 - **Refused in a file:** `ownerReferences`, `uid`, `resourceVersion`, `managedFields`, `generateName` and `deletionTimestamp`. An owner that does not exist would make the cluster delete the object.
 
+- **Fields that people added** with `kubectl` are removed too, although no file names them. Rosarium first tells the cluster that these fields are its own, and the next apply removes them. The time that `kubectl rollout restart` writes stays.
+- **Every object gets the label** `numinosumworks.github.io/rosarium-app` with its app. It proves nothing. Without any field of its own, the cluster would not name Rosarium in a namespace that has only a name.
+
 ## Facts
 
 - An object in a namespace that does not exist yet cannot be previewed: the cluster answers 404 (step 1). Such an object is checked in the namespace `default` under another name.
@@ -19,11 +22,11 @@
 
 ## Tasks, tests first
 
-- [ ] Values from YAML and JSON, and the difference between two of them
-- [ ] Objects from files, and what is refused
-- [ ] The cluster: kinds, preview, apply, delete, and which errors mean what
-- [ ] The plan: order, ownership, own list on the disk
-- [ ] A pretend cluster for tests, and `tools/cluster-test.py` with real k3s
+- [x] Values from YAML and JSON, and the difference between two of them
+- [x] Objects from files, and what is refused
+- [x] The cluster: kinds, preview, apply, delete, and which errors mean what
+- [x] The plan: order, ownership, own list on the disk
+- [x] A pretend cluster for tests, and `tools/cluster-test.py` with real k3s
 
 ## End check
 
