@@ -147,7 +147,7 @@ After the first run I corrected tests that were wrong themselves:
 
 - Anything with a real k3s, a real SSH server or GitHub
 - What the owner's commands do for user number 0. They were only tested as far as they refuse. The tests write the owner's answer into `wishes.json`, in the same form as `src/act.blood:77-91`. Needs a server: `confirm`, `resume`, `limit`, `follow` with the key of a server, `connect`, `recovery-key` with `--restore` and `--replace`, and `secret --ask` in a terminal
-- The official `age` tests and the original `age` program. Neither is on this Mac. I read `src/age.blood` and saw no fault, and ten damaged files were refused
+- The official `age` tests and the original `age` program. Neither is on this Mac. I read `src/age.blood` and saw no fault, and eleven files that were damaged or not for this key were refused
 - `tools/follow-test.py` and `tools/agent-test.py` were not run, because they use other ports than the one allowed for this review. So the 100 stops by force were not repeated. Mine stop it at each of the first writes of a commit
 - `blood check`, `blood lint`, `blood test` and `tools/check.sh`. I only built the three programs
 - A repository of 1 GB, a full disk, a power loss, a clock that jumps, and memory use
