@@ -1,0 +1,5 @@
+namespace rosarium
+
+test "version is one JSON object" {
+    assert std.json.Cursor.new(std.bytes.of_str(version_json())).field("name")?.as_str()? == "rosarium"
+}
