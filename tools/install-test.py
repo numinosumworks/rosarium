@@ -352,6 +352,12 @@ answer = confirmed("restore", saved)
 check("the restore works, and all apps stay", answer.get("changed") and as_before("three") and cluster.get(LATER), (answer, status()))
 check("Rosarium still knows what it made after the backup", "later" in open(DATA + "/owned.json").read())
 check("it can still remove it", follows("four") and wait(lambda: cluster.get(LATER) is None), status())
+made = rosarium("secret", "--app", "site", "--name", "login", "--namespace", "web", "password", user="agent")
+with open(os.path.join(repo, made.get("file", "apps/site/login.age")), "w") as file:
+    file.write(made.get("text", ""))
+LOGIN = "/api/v1/namespaces/web/secrets/login"
+check("a secret from the repository reaches the cluster", follows("four") and wait(lambda: cluster.get(LOGIN)), (made.get("code"), status()))
+opened = (cluster.get(LOGIN) or {}).get("data")
 check("the secrets keep their keys", status()["secret_keys"] != [] and private not in run("grep", "-r", "AGE-SECRET-KEY", DATA).stdout)
 
 # Uninstall.
@@ -374,6 +380,28 @@ after = machine()
 left = [p for p in differences(before, after) if not (K3S and p.startswith(("/etc/rancher", "/etc/cni")))]
 check("then the machine is as before the installation", not left, left)
 check("and the app still runs", site() == "five")
+
+# A new server and an empty cluster, with only the repository and the recovery key.
+if K3S:
+    real_cluster.kubectl("delete", "namespace", "web")
+else:
+    for path in [p for p in cluster.all() if "/web" in p]:
+        cluster.objects.pop(path)
+check("the new cluster is empty", cluster.get(LOGIN) is None and site() is None)
+install()
+answer = confirmed("connect") if K3S else confirmed("connect", "--config", config)
+check("the new server connects", answer.get("changed"), answer)
+done = run("rosarium", "recovery-key", "--restore", "--json", text=private + "\n")
+check("the owner gives it the recovery key", done.returncode == 0 and private not in done.stdout + done.stderr, done.returncode)
+answer = confirmed("follow", address, "main")
+public = next((step["action"] for step in answer.get("next", []) if "ssh-ed25519" in step["action"]), "")
+with open(allowed, "w") as file:
+    file.write('restrict,command="git-upload-pack \'%s\'" %s\n' % (repo, public[public.index("ssh-ed25519"):]))
+rosarium("sync")
+wait(lambda: status()["waiting"])
+answer = confirmed("confirm", str((status()["waiting"] or [{"number": 0}])[0]["number"]))
+check("the app is back", answer.get("changed") and wait(lambda: site() == "five" and status().get("healthy")), (answer, status()))
+check("and its secret has the same value as before", opened and (cluster.get(LOGIN) or {}).get("data") == opened, "the values differ")
 if failed:
     print(run("journalctl", "--unit=rosarium", "--no-pager", "--lines=80").stdout)
     print(open(os.path.join(work, "sshd.log")).read()[-1500:])
