@@ -18,7 +18,7 @@ Read [the assignment](first-version.md) first, then continue from "Next".
 | 6 | Agent interface | built, not reviewed |
 | 7 | Terminal interface | built, not reviewed |
 | 8 | Install, upgrade, rollback, uninstall | busy |
-| 9 | Skills, documents, a fresh agent and the full list | open |
+| 9 | Skills, documents, a fresh agent and the full list, see [the plan](step-9-finish.md) | busy |
 
 ## Testing and when it is done
 
@@ -59,6 +59,7 @@ The list from [the design](../design.md). A box is ticked only after the command
 | The terminal interface needs a window of 60 by 12 characters, not 80 by 24 as in Tinctura | It shows one list at a time |
 | After an upgrade, the new version has 60 seconds to be as well as the old one | It first reads the repository and compares the whole cluster |
 | `restore` joins the list of own objects with the one of now | An object that is in neither list would never be changed or deleted again |
+| The workflow `install` keeps a release for five days as a file of the run, with the official action `actions/upload-artifact` | The Mac cannot build for Linux, and the fresh agent needs the real program. It is signed with a throwaway key, so nobody can install it as a release |
 | `sync` needs no confirmation and does not count for the limit | It does nothing that would not happen within a minute |
 
 One thing to know: `.claude/settings.json` refuses `git push` to `main` with patterns that a command can be written around. It is the owner's file, so it is unchanged.

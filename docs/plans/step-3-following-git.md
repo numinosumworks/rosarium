@@ -49,12 +49,12 @@ The owner confirms a number. It stands for exact changes in one commit: the uniq
 
 ## Tasks, tests first
 
-- [ ] Git: addresses, fetching, reading files, history
-- [ ] Health of every kind of app
-- [ ] What waits
-- [ ] The round, with state on the disk
-- [ ] `tools/follow-test.py` with the pretend cluster: new commits, going back, changes by hand, and 100 force-stops
-- [ ] The same with real k3s
+- [x] Git: addresses, fetching, reading files, history
+- [x] Health of every kind of app
+- [x] What waits
+- [x] The round, with state on the disk
+- [x] `tools/follow-test.py` with the pretend cluster: new commits, going back, changes by hand, and 100 force-stops
+- [x] The same with real k3s
 
 ## End check
 
