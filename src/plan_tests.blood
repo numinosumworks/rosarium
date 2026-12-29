@@ -24,7 +24,7 @@ test "after a crash, only an object that is newer than the plan to make it is Ro
 }
 
 test "a hidden difference has no value and no name of one" {
-    let all = [Difference { at: "data.password", before: "hunter2", after: "x" }, Difference { at: "data.other", before: "nothing", after: "y" }, Difference { at: "metadata.labels.a", before: "1", after: "2" }]
+    let all: Vec<Difference> = [Difference { at: "data.password", before: "hunter2", after: "x" }, Difference { at: "data.other", before: "nothing", after: "y" }, Difference { at: "metadata.labels.a", before: "1", after: "2" }]
     assert hide(all).map({ d => "${d.at} ${d.before} ${d.after}" }) == ["data hidden hidden", "metadata hidden hidden"]
 }
 
@@ -32,7 +32,7 @@ test "the list of own objects survives, and a damaged one is a fault" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/data")?
         assert read_own("/data")? == []
-        let own = [Owned { id: A.clone(), version: "v1", app: "x", uid: "1" }]
+        let own: Vec<Owned> = [Owned { id: A.clone(), version: "v1", app: "x", uid: "1" }]
         provide { OwnList.File("/data") } { OwnList.save(own)? }
         assert read_own("/data")? == own
         for text in ["", "{", "{\"v\":2,\"objects\":[]}", "{\"v\":1,\"objects\":[],\"more\":1}"] {
