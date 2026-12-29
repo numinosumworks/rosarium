@@ -26,8 +26,8 @@ fn app_of(path: str) -> Option<str> {
     if !path.starts_with(APPS) { return .None }
     let parts = path.split("/")
     if parts.len() < 3 { return .None }
-    let name = if path.ends_with(".age") { path[..path.len() - 4].clone() } else { path.clone() }
-    if !name.ends_with(".yaml") && !name.ends_with(".yml") && !name.ends_with(".json") { return .None }
+    // Every encrypted file counts. One that is left out without a word would be a secret that is missing.
+    if ![".yaml", ".yml", ".json", ".age"].any({ end => path.ends_with(end) }) { return .None }
     .Some(parts[1].clone())
 }
 

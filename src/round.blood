@@ -287,7 +287,7 @@ priv fn round_inner(data: str, pace: Pace, mut p: Progress, mut m: Memory, with_
         if r.found.kinds.find(o.id.group, o.version, o.id.kind)? is .Some(kind) { m.watched.push(Watched { id: o.id.clone(), app: o.app.clone(), path: path_of(kind, o.id.space, o.id.name) }) }
     }
     m.is_next_now = look_at_apps(data, pace, r.targets, r.found.objects, mut p, mut m, mut view)?
-    let is_all_good = !view.apps.is_empty() && p.trials.is_empty() && p.fallen.is_empty() && !view.apps.any({ a => a.state != "healthy" }) && view.waiting.is_empty() && view.changes.is_empty()
+    let is_all_good = !view.apps.is_empty() && r.closed.is_empty() && p.trials.is_empty() && p.fallen.is_empty() && !view.apps.any({ a => a.state != "healthy" }) && view.waiting.is_empty() && view.changes.is_empty()
     if is_all_good && (p.worked.is_empty() || p.worked[p.worked.len() - 1].commit != p.running) {
         p.worked = p.worked.filter({ x => x.commit != p.running })
         p.worked.push(Worked { commit: p.running.clone(), time: now_s() })

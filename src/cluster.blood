@@ -38,6 +38,7 @@ pub layer Cluster.Live(access: Access): Cluster needs { http.Client } {
             let url = "${access.server}${q.path}"
             let request = match q.method {
                 "PATCH" => http.ClientRequest.patch(url).with_header("Content-Type", "application/apply-patch+yaml")?.with_bytes_body(std.bytes.of_str(q.body)),
+                "POST" => http.ClientRequest.post(url).with_header("Content-Type", "application/json")?.with_bytes_body(std.bytes.of_str(q.body)),
                 "JSON-PATCH" => http.ClientRequest.patch(url).with_header("Content-Type", "application/json-patch+json")?.with_bytes_body(std.bytes.of_str(q.body)),
                 "DELETE" => http.ClientRequest.delete(url).with_header("Content-Type", "application/json")?.with_bytes_body(std.bytes.of_str(q.body)),
                 _ => http.ClientRequest.get(url),
@@ -103,7 +104,9 @@ fn Kinds.find_any(mut all_kinds: Kinds, group: str, version: str, kind: str) -> 
     if all_kinds.find(group, version, kind)? is .Some(k) { return .Some(k) }
     if group == "" { return .None }
     let (status, found) = ask_json("/apis/$group")?
-    if status != 200 { return .None }
+    if status == 404 { return .None }
+    // Something that is only out of reach is not gone.
+    if status != 200 { fail Unreachable { why: "The cluster does not say what it knows about $group, with status $status" } }
     for v in list_in(found, ["versions"]) {
         let other = text_in(v, ["version"])
         if !is_plain_name(other) { continue }

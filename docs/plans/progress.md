@@ -60,6 +60,23 @@ The list from [the design](../design.md). A box is ticked only after the command
 
 One thing to know: `.claude/settings.json` refuses `git push` to `main` with patterns that a command can be written around. It is the owner's file, so it is unchanged.
 
+## Reviews
+
+| Steps | Report | Serious faults | State |
+|---|---|---|---|
+| 1 and 2 | [review-step-2.md](review-step-2.md), by an agent that did not write the code | 6 | All repaired. The 46 tests of the review pass, and `tools/check.sh` runs them: `python3 tools/review-step-2.py target/compare` |
+
+What changed after the first review:
+
+- An object is now made with a `POST`, which can never touch an object that is there. The cluster remembers it under a name for this one attempt, so a crash or an answer 500 no longer makes it look foreign, and the clock of the cluster does not count.
+- Another order in a list, and whole numbers that differ by one, are differences now.
+- An object is found under the old version of its type. A group that cannot be read stops the comparison, and no longer means that its objects are gone.
+- `stringData` is sent as `data`, so an old value cannot stay in the cluster.
+- Three tests of the review waited for a `PATCH` and now wait for the `POST`. Two of them now also expect the interrupted work to be finished by the next run. One expects a second open change, because one unreadable group now stops everything. The program for tests holds back what waits, as the product does.
+- Finding 10 stays: `kubectl scale` is normal work when no file names the number of copies, see Choices.
+
+The test of the owner's half found another fault: the tool `secret` named its file `login.age`, but Rosarium only read `login.yaml.age` and said nothing. Every `.age` file in an app counts now, and a commit with a secret that cannot be opened no longer counts as working.
+
 ## The agreement between the works (L8)
 
 The owner added this on 29 December, after step 2 was built. Compared with the code of that moment:
@@ -82,7 +99,7 @@ Nothing.
 
 ## Next
 
-1. Look at the runs `follow`, `compare` and `agent` of the newest commit, and repair what is red.
+1. Look at the runs `follow` and `agent` of the newest commit, and repair what is red.
 2. Read `docs/plans/review-step-2.md` in the branch `test/review-step-2`, and repair serious faults.
 3. A new agent reviews steps 3 to 6.
 4. Step 7, the terminal interface.

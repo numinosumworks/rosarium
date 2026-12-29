@@ -141,42 +141,42 @@ folder(site=program("site") + SERVICE + config("site") + SPACE, other=config("ot
 seen = rosarium()
 check("a preview shows what will be made, in a safe order", actions(seen) == [("Make", "Namespace", "web"), ("Make", "ConfigMap", "other"), ("Make", "ConfigMap", "site"), ("Make", "Service", "site"), ("Make", "Deployment", "site")], seen)
 check("a preview changes nothing", get("Namespace", "web") is None)
-seen = rosarium("apply")
+seen = rosarium("apply-all")
 check("applying works", seen["code"] == "" and get("Deployment", "site")["spec"]["replicas"] == 1, seen)
-seen = rosarium("apply")
+seen = rosarium("apply-all")
 check("applying again changes nothing", seen["code"] == "" and actions(seen) == [], seen)
 
 edit("ConfigMap", "site", ("data", "a"), "by hand")
-seen = rosarium("apply")
+seen = rosarium("apply-all")
 check("a change by hand is shown and put back", actions(seen) == [("Change", "ConfigMap", "site")] and seen["changes"][0]["differences"] == [{"at": "data.a", "before": "by hand", "after": "one"}] and get("ConfigMap", "site")["data"]["a"] == "one", seen)
 
 # Rule L8: other works write the status and fields of their own, and Rosarium leaves them alone.
 by_program("Service", "site", ("metadata", "annotations", "vas-note"), "of another program")
 CONDITION = {"type": "Ready", "status": "True", "reason": "Vas", "message": "", "lastTransitionTime": "2026-12-29T00:00:00Z"}
 by_program("Service", "site", ("status", "conditions"), [CONDITION])
-seen = rosarium("apply")
+seen = rosarium("apply-all")
 found = get("Service", "site")
 check("the status and the fields of another program stay", actions(seen) == [] and found["metadata"]["annotations"]["vas-note"] == "of another program" and found["status"]["conditions"][0]["reason"] == "Vas", (seen, found))
 folder(site=program("site") + SERVICE.rstrip("-\n") + "\nstatus: {conditions: [{type: Ready, status: \"False\", reason: File, message: \"\", lastTransitionTime: \"2026-12-29T00:00:00Z\"}]}\n---\n" + config("site") + SPACE, other=config("other"))
-seen = rosarium("apply")
+seen = rosarium("apply-all")
 check("a status in a file is never applied", actions(seen) == [] and get("Service", "site")["status"]["conditions"][0]["reason"] == "Vas", seen)
 folder(site=program("site") + SERVICE + config("site") + SPACE, other=config("other"))
 
 edit("ConfigMap", "site", ("data", "extra"), "added by hand")
 edit("ConfigMap", "site", ("metadata", "annotations", "note"), "by hand")
-seen = rosarium("apply")
+seen = rosarium("apply-all")
 found = get("ConfigMap", "site")
 check("what somebody added by hand is shown and removed", actions(seen) == [("Change", "ConfigMap", "site")] and {"at": "data.extra", "before": "added by hand", "after": "nothing"} in seen["changes"][0]["differences"] and found["data"] == {"a": "one"}
       and "note" not in found["metadata"].get("annotations", {}), (seen, found))
 check("and it says what changed it", seen["changes"][0]["by"].startswith("kubectl"), seen)
-check("and that happens once", actions(rosarium("apply")) == [])
+check("and that happens once", actions(rosarium("apply-all")) == [])
 
 folder(site=program("site", 2) + SERVICE + config("site", "b: two") + SPACE, other=config("other"))
-seen = rosarium("apply")
+seen = rosarium("apply-all")
 check("a changed file changes only its object", sorted(actions(seen)) == [("Change", "ConfigMap", "site"), ("Change", "Deployment", "site")] and get("ConfigMap", "site")["data"] == {"b": "two"} and get("Deployment", "site")["spec"]["replicas"] == 2, seen)
 
 by_hand("ConfigMap", "foreign", {"apiVersion": "v1", "data": {"a": "of somebody else"}})
-seen = rosarium("apply")
+seen = rosarium("apply-all")
 check("an object of somebody else is not touched, even with our label", actions(seen) == [] and get("ConfigMap", "foreign")["data"]["a"] == "of somebody else", seen)
 folder(site=program("site", 2) + SERVICE + config("site", "b: two") + SPACE, other=config("other") + config("foreign"))
 seen = rosarium()
@@ -191,7 +191,7 @@ for name, text, words in [
         ("a file that is not YAML", "a: [", "YAML")]:
     before = get("ConfigMap", "other")
     folder(site=text, other=config("other", "a: changed"))
-    seen = rosarium("apply")
+    seen = rosarium("apply-all")
     check(f"{name} stops the whole commit", seen["code"] == "FILE_INVALID" and words in seen["why"] and "apps/" in seen["why"] and get("ConfigMap", "other") == before, seen)
 
 SECRET = "hunter2-in-the-secret"
@@ -200,24 +200,24 @@ secret = "apiVersion: v1\nkind: Secret\nmetadata: {name: hidden, namespace: web}
 whole = dict(site=program("site", 2) + SERVICE + config("site", "b: two") + SPACE, other=config("other"))
 said.clear()
 folder(**whole, hidden=secret % ("data", coded))
-rosarium("apply")
+rosarium("apply-all")
 folder(**whole, hidden=secret % ("data", base64.b64encode(b"another-secret").decode()))
-seen = rosarium("apply")
+seen = rosarium("apply-all")
 check("a difference says that a secret changed, and no value", actions(seen) == [("Change", "Secret", "hidden")] and seen["changes"][0]["differences"] == [{"at": "data", "before": "hidden", "after": "hidden"}], seen)
 folder(**whole, hidden=secret % ("data", SECRET + "!"))
-check("a secret that the cluster refuses is refused", rosarium("apply")["code"] == "FILE_INVALID" if REAL else True)
+check("a secret that the cluster refuses is refused", rosarium("apply-all")["code"] == "FILE_INVALID" if REAL else True)
 check("no answer has a value of a secret", not any(s in "".join(said) for s in (SECRET, coded, "another-secret", base64.b64encode(b"another-secret").decode())), said)
 
 TYPE = "apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata: {name: roses.garden.example}\nspec:\n  group: garden.example\n  scope: Namespaced\n  names: {kind: Rose, plural: roses, singular: rose, listKind: RoseList}\n  versions: [{name: v1, served: true, storage: true, schema: {openAPIV3Schema: {type: object, x-kubernetes-preserve-unknown-fields: true}}}]\n---\n"
 ROSE = "apiVersion: garden.example/v1\nkind: Rose\nmetadata: {name: red, namespace: web}\nspec: {color: red}\n---\n"
 folder(**whole, garden=ROSE + TYPE)
-seen = rosarium("apply")
+seen = rosarium("apply-all")
 check("a new type and an object of it work in one commit", seen["code"] == "" and get("Rose", "red")["spec"]["color"] == "red", seen)
-check("and nothing changes afterwards", [a for a in actions(rosarium("apply")) if a[1] != "Secret"] == [])
+check("and nothing changes afterwards", [a for a in actions(rosarium("apply-all")) if a[1] != "Secret"] == [])
 
 # The namespace moves to the folder of another app, so its label changes.
 folder(other=config("other") + SPACE)
-seen = rosarium("apply")
+seen = rosarium("apply-all")
 time.sleep(20 if REAL else 0)
 check("what is no longer in a file is deleted, in the other direction", [a[0] for a in actions(seen)] == ["Change"] + ["Delete"] * 5 and actions(seen)[:2] == [("Change", "Namespace", "web"), ("Delete", "Rose", "red")] and actions(seen)[-1][1] == "CustomResourceDefinition", seen)
 check("and only that", get("Deployment", "site") is None and get("ConfigMap", "other") is not None and get("ConfigMap", "foreign")["data"]["a"] == "of somebody else")
@@ -229,7 +229,7 @@ else:
     fake.delete(PLACES["ConfigMap"].format("web", "other"))
 by_hand("ConfigMap", "other", {"apiVersion": "v1", "data": {"a": "not yours"}})
 folder(site=SPACE)
-rosarium("apply")
+rosarium("apply-all")
 check("an object that was made again by somebody else is not deleted", get("ConfigMap", "other")["data"]["a"] == "not yours")
 
 shutil.rmtree(work)

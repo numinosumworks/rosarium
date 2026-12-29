@@ -3,11 +3,13 @@ namespace rosarium
 // Which fields belong to whom, as the cluster writes it in `metadata.managedFields`: nested objects
 // with names such as `f:spec`, and `k:{"name":"web"}` for a member of a list.
 
-/// Whether an entry of `managedFields` is from a person at a keyboard. `kubectl rollout restart` only
+/// Whether an entry of `managedFields` is from a person at a keyboard, or from Rosarium when it made
+/// the object, because then the cluster also counts the values that it filled in by itself. `kubectl rollout restart` only
 /// writes the time of the restart, and removing that would restart the app again.
 priv fn is_by_hand(entry: std.json.Value) -> bool {
     let name = text_in(entry, ["manager"])
-    name.starts_with("kubectl") && name != "kubectl-rollout" && text_in(entry, ["operation"]) == "Update" && text_in(entry, ["subresource"]) == ""
+    // `kubectl scale` writes through a part of the object, and that is normal work.
+    (name.starts_with(MAKER) || name.starts_with("kubectl") && name != "kubectl-rollout") && text_in(entry, ["subresource"]) == ""
 }
 
 /// The fields that people added, and that no file has. Server-side apply alone would leave them.
@@ -59,7 +61,7 @@ fn last_manager(value: std.json.Value) -> str {
     let name: str = ""
     let time: str = ""
     for m in list_in(value, ["metadata", "managedFields"]) {
-        if text_in(m, ["manager"]) == MANAGER || text_in(m, ["subresource"]) != "" { continue }
+        if text_in(m, ["manager"]) == MANAGER || text_in(m, ["manager"]).starts_with(MAKER) || text_in(m, ["subresource"]) != "" { continue }
         let at = text_in(m, ["time"])
         if name == "" || at >= time {
             name = visible(shorten(text_in(m, ["manager"]), 60))
@@ -80,8 +82,13 @@ priv fn join_fields(a: std.json.Value, b: std.json.Value) -> std.json.Value {
 /// Says in the cluster that the fields of people are Rosarium's. The next apply then removes those
 /// that are in no file. No value changes here, and it only works while the object is as it was read.
 fn claim_extra(path: str, c: Change) needs { Cluster } fails { Unreachable } {
+    // The programs in the cluster write into a new object at the same time.
+    for _ in 0..5 { if claim_once(path, c)? { return } }
+}
+
+priv fn claim_once(path: str, c: Change) -> bool needs { Cluster } fails { Unreachable } {
     let (status, now) = ask_json(path)?
-    if status != 200 || text_in(now, ["metadata", "uid"]) != c.uid { return }
+    if status != 200 || text_in(now, ["metadata", "uid"]) != c.uid { return true }
     let mine = managed_fields(now)
     let entries: Vec<std.json.Value> = []
     let own: std.json.Value = .Null
@@ -98,5 +105,5 @@ fn claim_extra(path: str, c: Change) needs { Cluster } fails { Unreachable } {
     let version = std.json.encode(text_in(now, ["metadata", "resourceVersion"]))
     let body = "[{\"op\":\"test\",\"path\":\"/metadata/resourceVersion\",\"value\":$version},{\"op\":\"replace\",\"path\":\"/metadata/managedFields\",\"value\":${list_value(entries).encode()}}]"
     // When it fails, the fields stay, and the next comparison shows them again.
-    let _ = Cluster.ask(Question { method: "JSON-PATCH", path: "$path?fieldManager=$MANAGER", body })?
+    Cluster.ask(Question { method: "JSON-PATCH", path: "$path?fieldManager=$MANAGER", body })?.status == 200
 }

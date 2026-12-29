@@ -59,8 +59,11 @@ fn own_index(own: Vec<Owned>, id: Id) -> Option<u64> {
     .None
 }
 
-/// Whether Rosarium applied fields of an object, as the cluster remembers it.
-fn is_managed(value: std.json.Value) -> bool { !managed_fields(value).is_null() }
+/// The name under which Rosarium makes one object. The cluster remembers it with the fields, so after
+/// a crash the object is known by it, whatever the clock of the cluster says.
+const MAKER: str = "rosarium-make-"
+
+priv fn has_maker(value: std.json.Value, since: i64) -> bool { list_in(value, ["metadata", "managedFields"]).any({ m => text_in(m, ["manager"]) == "$MAKER$since" }) }
 
 /// The fields that belong to Rosarium.
 priv fn managed_fields(value: std.json.Value) -> std.json.Value {
@@ -72,16 +75,10 @@ priv fn managed_fields(value: std.json.Value) -> std.json.Value {
 
 /// Whether the object in the cluster is the one in the list.
 fn is_own(owned: Owned, value: std.json.Value) -> bool {
-    if !is_managed(value) { return false }
-    if owned.uid != "" { return owned.uid == text_in(value, ["metadata", "uid"]) }
-    // Rosarium stopped after it asked for the object, and before it wrote down its number.
-    // Something that was there earlier is not its own.
-    seconds_of(text_in(value, ["metadata", "creationTimestamp"])) >= owned.since - 1
-}
-
-fn seconds_of(text: str) -> i64 {
-    let at = std.time.parse_rfc3339(text) catch { std.Malformed { .. } => return 0 }
-    at.ns / 1_000_000_000
+    let is_made = owned.since > 0 && has_maker(value, owned.since)
+    // Without a number, Rosarium stopped after it asked for the object, or got no clear answer.
+    if owned.uid == "" { return is_made }
+    owned.uid == text_in(value, ["metadata", "uid"]) && (is_made || !managed_fields(value).is_null())
 }
 
 /// The kinds that will exist after this commit made its resource types.
@@ -137,7 +134,23 @@ priv fn body_of(o: Object, name: str, space: str, uid: str) -> str {
     let labels = value_in(meta, ["labels"])
     meta = with_member(meta, "labels", .Some(with_member(if labels.is_object() { labels } else { std.json.object().finish() }, APP_LABEL, .Some(text_value(o.app)))))
     if uid != "" { meta = with_member(meta, "uid", .Some(text_value(uid))) }
-    with_member(o.value, "metadata", .Some(meta)).encode()
+    let value = if o.id.group == "" && o.id.kind == "Secret" { without_plain_data(o.value) } else { o.value.clone() }
+    with_member(value, "metadata", .Some(meta)).encode()
+}
+
+/// A secret with `stringData` as `data`. The cluster would do the same, but it would then keep the old
+/// value of a name that is gone from the file.
+priv fn without_plain_data(value: std.json.Value) -> std.json.Value {
+    let plain = value_in(value, ["stringData"])
+    let data = value_in(value, ["data"])
+    if !plain.is_object() || !data.is_object() && !data.is_null() { return value.clone() }
+    if data.is_null() { data = std.json.object().finish() }
+    for name in names_in(plain) {
+        // The cluster refuses something that is not text, and says so.
+        let .Some(text) = value_in(plain, [name.clone()]).as_str() else { return value.clone() }
+        data = with_member(data, name, .Some(text_value(std.enc.base64_str(std.bytes.of_str(text), .Standard))))
+    }
+    with_member(with_member(value, "stringData", .None), "data", .Some(data))
 }
 
 /// Asks the cluster what would change. Nothing changes, and one file that the cluster does not
@@ -150,7 +163,7 @@ fn compare_all(given: Vec<Object>, before: Vec<Owned>, closed: Vec<str>) -> Comp
     let (objects, places) = place_all(given, future, mut kinds)?
     let changes: Vec<Change> = []
     for i in 0..objects.len() {
-        if compare_one(objects[i], places[i], objects, mut own)? is .Some(c) { changes.push(c) }
+        if compare_one(objects[i], places[i], objects, mut own, mut kinds)? is .Some(c) { changes.push(c) }
     }
     let gone: Vec<Change> = []
     let kept: Vec<Owned> = []
@@ -194,10 +207,26 @@ priv fn place_all(given: Vec<Object>, future: Vec<Kind>, mut kinds: Kinds) -> (V
     (objects, places)
 }
 
-priv fn compare_one(o: Object, place: Option<Kind>, all: Vec<Object>, mut own: Vec<Owned>) -> Option<Change> needs { Cluster } fails { Unreachable, Invalid } {
+priv fn compare_one(o: Object, place: Option<Kind>, all: Vec<Object>, mut own: Vec<Owned>, mut kinds: Kinds) -> Option<Change> needs { Cluster } fails { Unreachable, Invalid } {
     let change = Change { action: .Make, id: o.id.clone(), version: o.version.clone(), app: o.app.clone(), file: o.file.clone(), line: o.line, is_secret: o.is_secret }
     let .Some(kind) = place else {
         change.note = "the cluster can only check it after its resource type is there"
+        // The object can be there already, in another version of its type.
+        let .Some(other) = kinds.find_any(o.id.group, o.version, o.id.kind)? else { return .Some(change) }
+        let (status, now) = ask_json(path_of(other, o.id.space, o.id.name))?
+        if status == 404 { return .Some(change) }
+        if status != 200 { fail Unreachable { why: "The cluster does not show ${name_of(o.id)}: ${refusal_of(status, now, true)}" } }
+        change.uid = text_in(now, ["metadata", "uid"])
+        change.by = last_manager(now)
+        change.action = .Take
+        if own_index(own, o.id) is .Some(i) {
+            change.is_secret = o.is_secret || own[i].is_secret
+            if is_own(own[i], now) {
+                own[i].uid = change.uid.clone()
+                change.action = .Change
+            }
+        }
+        if text_in(now, ["metadata", "deletionTimestamp"]) != "" { change.action = .Wait }
         return .Some(change)
     }
     let at = own_index(own, o.id)
@@ -223,6 +252,7 @@ priv fn compare_one(o: Object, place: Option<Kind>, all: Vec<Object>, mut own: V
     let answer = Cluster.ask(Question { method: "PATCH", path: "$path?dryRun=All&fieldManager=$MANAGER&force=true", body: body_of(o, o.id.name, o.id.space, change.uid) })?
     let after = json_answer(answer)?
     if answer.status == 409 { fail Unreachable { why: "${name_of(o.id)} changed while it was compared" } }
+    if is_broken(answer.status, after) { fail cannot_check(o, answer.status) }
     if answer.status != 200 { fail invalid(o, refusal_of(answer.status, after, change.is_secret)) }
     let found = differences(comparable(now), comparable(after))
     let extra = extra_fields(after, o.version)
@@ -244,8 +274,15 @@ priv fn check_new(o: Object, kind: Kind, path: str, all: Vec<Object>) needs { Cl
         answer = Cluster.ask(Question { method: "PATCH", path: "${path_of(kind, "default", name)}?dryRun=All&fieldManager=$MANAGER", body: body_of(o, name, "default", "") })?
     }
     if answer.status == 200 || answer.status == 201 { return }
-    fail invalid(o, refusal_of(answer.status, json_answer(answer)?, o.is_secret))
+    let why = json_answer(answer)?
+    if is_broken(answer.status, why) { fail cannot_check(o, answer.status) }
+    fail invalid(o, refusal_of(answer.status, why, o.is_secret))
 }
+
+/// Whether the cluster itself has a fault. For a value of the wrong type it also answers with 500.
+priv fn is_broken(status: u16, why: std.json.Value) -> bool { status >= 500 && !text_in(why, ["message"]).contains("failed to create typed patch object") }
+
+priv fn cannot_check(o: Object, status: u16) -> Unreachable { Unreachable { why: "The cluster cannot check ${name_of(o.id)}. It answers with status $status" } }
 
 priv fn shorten_hash(text: str) -> str {
     let hash = sha256_hex(std.bytes.of_str(text))
@@ -271,30 +308,41 @@ fn apply_change(c: Change, objects: Vec<Object>, mut kinds: Kinds, mut own: Vec<
         return
     }
     let .Some(o) = object_with(objects, c.id) else { return }
+    let c = c.clone()
     if c.action == .Make {
-        let entry = Owned { id: c.id.clone(), version: c.version.clone(), app: c.app.clone(), since: std.sys.Clock.wall().ns / 1_000_000_000, is_secret: c.is_secret }
+        let since = std.sys.Clock.wall().ns / 1_000_000_000
+        let entry = Owned { id: c.id.clone(), version: c.version.clone(), app: c.app.clone(), since, is_secret: c.is_secret }
         if own_index(own, c.id) is .Some(i) { own[i] = entry } else { own.push(entry) }
         OwnList.save(own)?
-        let answer = Cluster.ask(Question { method: "PATCH", path: "$path?fieldManager=$MANAGER", body: body_of(o, c.id.name, c.id.space, "") })?
+        // An apply would also change an object that somebody made in the last moment. This never does.
+        let answer = Cluster.ask(Question { method: "POST", path: "${until_last(path)}?fieldManager=$MAKER$since", body: body_of(o, c.id.name, c.id.space, "") })?
         if answer.status != 201 {
-            // Nothing was made here, or something else made it in the last moment.
+            // After a fault in the cluster nobody knows whether it was made. The next comparison sees it.
+            if answer.status >= 500 { fail NotDone { code: "CLUSTER_UNREACHABLE", why: "${name_of(c.id)}: the cluster answers with status ${answer.status}" } }
             own.retain({ x => x.id != c.id })
             OwnList.save(own)?
-            if answer.status == 200 || answer.status == 409 { fail NotDone { code: "BELONGS_TO_OTHER", why: "Something else made ${name_of(c.id)} at the same time" } }
+            if answer.status == 409 { fail NotDone { code: "BELONGS_TO_OTHER", why: "Something else made ${name_of(c.id)} at the same time" } }
             fail NotDone { code: "FILE_INVALID", why: "${name_of(c.id)}: ${refusal_of(answer.status, json_answer(answer)?, c.is_secret)}" }
         }
-        if own_index(own, c.id) is .Some(i) { own[i].uid = text_in(json_answer(answer)?, ["metadata", "uid"]) }
+        c.uid = text_in(json_answer(answer)?, ["metadata", "uid"])
+        if own_index(own, c.id) is .Some(i) { own[i].uid = c.uid.clone() }
         OwnList.save(own)?
-        if c.id.kind == "CustomResourceDefinition" { wait_for_type(path, mut kinds)? }
-        return
+        // From here it is an object as any other, with the fields of its maker to take over.
+        c.has_extra = true
     }
     if c.has_extra { claim_extra(path, c)? }
     let answer = Cluster.ask(Question { method: "PATCH", path: "$path?fieldManager=$MANAGER&force=true", body: body_of(o, c.id.name, c.id.space, c.uid) })?
     if answer.status == 409 || answer.status == 404 { fail Unreachable { why: "${name_of(c.id)} changed while it was applied" } }
     if answer.status != 200 { fail NotDone { code: "FILE_INVALID", why: "${name_of(c.id)}: ${refusal_of(answer.status, json_answer(answer)?, c.is_secret)}" } }
     let entry = Owned { id: c.id.clone(), version: c.version.clone(), app: c.app.clone(), uid: c.uid.clone(), is_secret: c.is_secret }
-    if own_index(own, c.id) is .Some(i) { if own[i] == entry { return }; own[i] = entry } else { own.push(entry) }
+    if own_index(own, c.id) is .Some(i) { own[i] = entry } else { own.push(entry) }
     OwnList.save(own)?
+    if c.id.kind == "CustomResourceDefinition" { wait_for_type(path, mut kinds)? }
+}
+
+priv fn until_last(path: str) -> str {
+    let parts = path.split("/")
+    std.text.join(parts.slice(0, parts.len() - 1), "/")
 }
 
 fn object_with(objects: Vec<Object>, id: Id) -> Option<Object> {

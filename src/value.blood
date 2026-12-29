@@ -94,14 +94,14 @@ priv fn scalar_of(doc: yaml.Doc, id: yaml.NodeId, line: u64) -> std.json.Value f
     if !(doc.scalar_style(id) is .Plain) { return text_value(text) }
     match text {
         "" | "~" | "null" | "Null" | "NULL" => return .Null,
-        "true" | "True" | "TRUE" | "yes" | "Yes" | "YES" | "on" | "On" | "ON" => return .Bool { value: true },
-        "false" | "False" | "FALSE" | "no" | "No" | "NO" | "off" | "Off" | "OFF" => return .Bool { value: false },
+        "true" | "True" | "TRUE" | "y" | "Y" | "yes" | "Yes" | "YES" | "on" | "On" | "ON" => return .Bool { value: true },
+        "false" | "False" | "FALSE" | "n" | "N" | "no" | "No" | "NO" | "off" | "Off" | "OFF" => return .Bool { value: false },
         _ => {}
     }
-    if octal(text) is .Some(n) { return std.json.Value.from_u64(n) }
     // A digit, a sign or a point is the start of every number.
     let first = text.byte(0)
     if !(first >= '0' && first <= '9' || first == '-' || first == '+' || first == '.') { return text_value(text) }
+    if whole_number(text) is .Some(n) { return n }
     if doc.as_u64(id) is .Some(n) { return std.json.Value.from_u64(n) }
     if doc.as_i64(id) is .Some(n) { return std.json.Value.from_i64(n) }
     if doc.as_f64(id) is .Some(n) {
@@ -111,15 +111,27 @@ priv fn scalar_of(doc: yaml.Doc, id: yaml.NodeId, line: u64) -> std.json.Value f
     text_value(text)
 }
 
-/// `0644` is 420, as in every file for `kubectl`. YAML 1.2 would read 644.
-priv fn octal(text: str) -> Option<u64> {
-    if text.len() < 2 || text.len() > 20 || text.byte(0) != '0' { return .None }
-    let n: u64 = 0
-    for c in std.bytes.of_str(text[1..]) {
-        if c < '0' || c > '7' { return .None }
-        n = n * 8 + (c - '0').to_u64()
+/// A whole number as in every file for `kubectl`: `0644` is 420, `1_000` is 1000, `0b11` is 3.
+/// YAML 1.2 would read the first as 644 and the others as text.
+priv fn whole_number(text: str) -> Option<std.json.Value> {
+    let is_minus = text.starts_with("-")
+    let digits = (if is_minus || text.starts_with("+") { text[1..].clone() } else { text.clone() }).replace("_", "")
+    let base: u64 = 10
+    if digits.len() > 1 && digits.byte(0) == '0' {
+        let mark = digits.byte(1)
+        base = if mark == 'x' || mark == 'X' { 16 } else if mark == 'b' || mark == 'B' { 2 } else { 8 }
+        digits = digits[if base != 8 || mark == 'o' || mark == 'O' { 2 } else { 1 }..].clone()
     }
-    .Some(n)
+    if digits.is_empty() { return .None }
+    let n: u64 = 0
+    for c in std.bytes.of_str(digits) {
+        let digit = if c >= '0' && c <= '9' { (c - '0').to_u64() } else if c >= 'a' && c <= 'f' { (c - 'a').to_u64() + 10 } else if c >= 'A' && c <= 'F' { (c - 'A').to_u64() + 10 } else { 99 }
+        if digit >= base || n > (std.u64.MAX - digit) / base { return .None }
+        n = n * base + digit
+    }
+    if !is_minus { return .Some(std.json.Value.from_u64(n)) }
+    if n > 9_223_372_036_854_775_807 { return .None }
+    .Some(std.json.Value.from_i64(0 - n.to_i64()))
 }
 
 /// The text at the end of `path`, or nothing.
@@ -198,6 +210,9 @@ priv fn compare(before: std.json.Value, after: std.json.Value, at: str, mut foun
             for one in list_in(before, []) { names.push(text_in(one, ["name"])) }
             for one in list_in(after, []) { if !names.contains(text_in(one, ["name"])) { names.push(text_in(one, ["name"])) } }
             for n in names { compare(named(before, n), named(after, n), "$at[$n]", mut found) }
+            // Containers start in their order, and a variable can use only the ones before it.
+            let (old, new) = (order_of(before, after), order_of(after, before))
+            if old != new && found.len() < MAX_DIFFERENCES { found.push(Difference { at: visible(at), before: visible(shorten(old, MAX_SHOWN)), after: visible(shorten(new, MAX_SHOWN)) }) }
             return
         }
         for i in 0..std.num.max(before.len(), after.len()) {
@@ -205,8 +220,18 @@ priv fn compare(before: std.json.Value, after: std.json.Value, at: str, mut foun
         }
         return
     }
-    if before == after || before.is_number() && after.is_number() && before.as_f64() == after.as_f64() { return }
+    if before == after || before.is_number() && after.is_number() && !(is_whole(before) && is_whole(after)) && before.as_f64() == after.as_f64() { return }
     found.push(Difference { at: visible(at), before: shown(before), after: shown(after) })
+}
+
+/// Whole numbers are exact, and as a number with a fraction the large ones are not.
+priv fn is_whole(v: std.json.Value) -> bool { v.as_u64().is_some() || v.as_i64().is_some() }
+
+/// The names in one list that are also in the other, in their order.
+priv fn order_of(list: std.json.Value, other: std.json.Value) -> str {
+    let names: Vec<str> = []
+    for one in list_in(list, []) { if !named(other, text_in(one, ["name"])).is_null() { names.push(text_in(one, ["name"])) } }
+    std.text.join(names, ", ")
 }
 
 /// Whether every member has another name.

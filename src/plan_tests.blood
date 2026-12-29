@@ -15,12 +15,22 @@ test "only the number in the list and the cluster together make an object Rosari
     assert !is_own(owned, seen("1", "2026-12-29T10:00:00Z", "kubectl")?)
 }
 
-test "after a crash, only an object that is newer than the plan to make it is Rosarium's own" {
-    let owned = Owned { id: A.clone(), version: "v1", app: "x", since: seconds_of("2026-12-29T10:00:00Z") }
-    assert is_own(owned, seen("1", "2026-12-29T10:00:00Z", MANAGER)?)
-    assert !is_own(owned, seen("1", "2026-12-29T09:59:50Z", MANAGER)?)
-    assert !is_own(owned, seen("1", "2026-12-29T10:00:05Z", "kubectl")?)
-    assert !is_own(owned, seen("1", "not a time", MANAGER)?)
+test "after a crash, only an object that was made under the name in the list is Rosarium's own" {
+    let owned = Owned { id: A.clone(), version: "v1", app: "x", since: 1_798_538_400 }
+    // The clock of the cluster does not count.
+    assert is_own(owned, seen("1", "2020-01-01T00:00:00Z", "rosarium-make-1798538400")?)
+    for other in ["rosarium-make-1798538401", "rosarium-make-", MANAGER, "kubectl"] { assert !is_own(owned, seen("1", "2026-12-29T10:00:00Z", other)?) }
+    let known = Owned { id: A.clone(), version: "v1", app: "x", uid: "1", since: 1_798_538_400 }
+    assert is_own(known, seen("1", "", "rosarium-make-1798538400")?)
+    assert !is_own(known, seen("2", "", "rosarium-make-1798538400")?)
+}
+
+test "stringData becomes data, so an old value does not stay" {
+    let o = Object { id: Id { group: "", kind: "Secret", space: "web", name: "s" }, version: "v1", app: "x", file: "f", line: 1, value: json("{\"data\":{\"a\":\"b2xk\",\"b\":\"Yg==\"},\"stringData\":{\"a\":\"new\"}}")?, is_secret: true }
+    assert value_in(json(body_of(o, "s", "web", ""))?, ["data"]).encode() == r#"{"a":"bmV3","b":"Yg=="}"#
+    assert value_in(json(body_of(o, "s", "web", ""))?, ["stringData"]).is_null()
+    o.value = json("{\"stringData\":{\"a\":1}}")?
+    assert value_in(json(body_of(o, "s", "web", ""))?, ["data"]).is_null()
 }
 
 test "a hidden difference has no value and no name of one" {

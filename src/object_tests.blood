@@ -11,6 +11,8 @@ test "a folder in apps is an app, and other files are ignored" {
     assert objects_of("apps/photos/deep/map.yml", MAP) == "photos::ConfigMap web/a:1"
     for path in ["README.md", "map.yaml", "apps/map.yaml", "other/photos/map.yaml", "apps/photos/notes.txt"] { assert objects_of(path, "not: [valid") == "" }
     assert objects_of("apps/Photos/map.yaml", MAP).contains("small letters")
+    // The tool `secret` names its files so.
+    for path in ["apps/photos/login.age", "apps/photos/login.yaml.age"] { assert app_of(path) == .Some("photos") }
 }
 
 test "a list in a file holds objects like any other" {

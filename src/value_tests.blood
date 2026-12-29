@@ -8,6 +8,13 @@ test "values mean what they mean to kubectl" {
     assert json_of(r#"{"a": [1, "2"]}"#)? == r#"1:{"a":[1,"2"]}"#
 }
 
+test "rare numbers follow kubectl, and whole numbers are compared exactly" {
+    assert json_of("a: y\nb: n\nc: -0644\nd: 1_000\ne: 0b11\nf: 0x1F\ng: 0o17\nh: 2026-12-29\ni: 18446744073709551615\nj: -a\nk: 0x")? == r#"1:{"a":true,"b":false,"c":-420,"d":1000,"e":3,"f":31,"g":15,"h":"2026-12-29","i":18446744073709551615,"j":"-a","k":"0x"}"#
+    let all = (read_yaml("{a: 9007199254740993, b: 9007199254740992, c: 1000, d: 1e3}")?)[0].value.clone()
+    assert differences(value_in(all, ["a"]), value_in(all, ["b"])).len() == 1
+    assert differences(value_in(all, ["c"]), value_in(all, ["d"])).is_empty()
+}
+
 test "each object knows its first line" {
     assert json_of("# note\n\na: 1\n---\n# more\nb: 2\n---\nc: 3\n")? == r#"3:{"a":1} 4:{"b":2} 7:{"c":3}"#
     assert json_of("---\na: 1\n---\n---\nb: 2\n")? == r#"1:{"a":1} 4:{"b":2}"#
@@ -37,5 +44,5 @@ test "differences name their place" {
     let two = (read_yaml("spec: {replicas: 2, containers: [{name: side, image: b}, {name: web, image: c}], ports: [1], more: \"x\\e[31m\"}")?)[0].value.clone()
     assert differences(one, one).is_empty()
     let found = differences(one, two).map { d => "${d.at} ${d.before} ${d.after}" }
-    assert found == ["spec.replicas 1 2", "spec.containers[web].image a c", "spec.ports[1] 2 nothing", "spec.more nothing x?[31m"]
+    assert found == ["spec.replicas 1 2", "spec.containers[web].image a c", "spec.containers web, side side, web", "spec.ports[1] 2 nothing", "spec.more nothing x?[31m"]
 }

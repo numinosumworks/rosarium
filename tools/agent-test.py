@@ -8,6 +8,7 @@ only on 127.0.0.1 and works in a temporary folder. With --sudo it also plays the
 machine where sudo asks for nothing, such as those of GitHub. Without it, the owner's commands are
 skipped, and it says so.
 """
+import base64
 import json
 import os
 import shutil
@@ -257,8 +258,8 @@ try:
         until(lambda s: s["running_commit"] == second)
         stored = fake.get(AT.format("secrets", "login"))
         check("the cluster gets the secret", bool(stored), stored)
-        value = json.dumps(stored.get("stringData") or stored.get("data"))
-        password = json.loads(value)["password"]
+        value = json.dumps(stored["data"])
+        password = base64.b64decode(stored["data"]["password"]).decode()
         fake.edit(AT.format("secrets", "login"), ("data", "password"), "YnktaGFuZC12YWx1ZQ==")
         time.sleep(3)
         agent.call("explain", about="site"), agent.call("diff"), agent.call("doctor"), command("report", "--with-names")

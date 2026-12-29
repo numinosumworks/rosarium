@@ -193,19 +193,36 @@ class Cluster:
         return {"kind": kind[0] + "List", "apiVersion": base.split("/", 2)[2], "metadata": {"resourceVersion": str(self.count)},
                 "items": [o for p, o in self.objects.items() if p.startswith(head) and p.split("/")[-2] == plural and (len(rest) == 3 or p.count("/") in (base.count("/") + 2, base.count("/") + 4))]}
 
+    def one_store(self, path):
+        """All versions of a type show the same objects."""
+        for one in self.objects.values():
+            if one.get("kind") == "CustomResourceDefinition":
+                s = one["spec"]
+                for v in s["versions"]:
+                    head = f"/apis/{s['group']}/{v['name']}/"
+                    if path.startswith(head) and s["names"]["plural"] in path[len(head):].split("/"):
+                        return f"/apis/{s['group']}/{s['versions'][0]['name']}/" + path[len(head):]
+        return path
+
     def answer(self, method, path, query, body):
         with self.lock:
+            path = self.one_store(path)
             if method == "GET":
                 groups = [b for b in KINDS if b == path] or [1 for o in self.objects.values() if o.get("kind") == "CustomResourceDefinition" and path.startswith(f"/apis/{o['spec']['group']}/") and path.count("/") == 3]
                 if groups:
                     return 200, {"kind": "APIResourceList", "resources": [{"name": p, "kind": k, "namespaced": s, "verbs": ["get", "list", "patch", "delete"]} for k, p, s in self.kinds(path)]}
                 if path == "/apis":
                     return 200, {"kind": "APIGroupList", "groups": [{"name": b.split("/")[2], "versions": [{"groupVersion": b[6:], "version": b.split("/")[3]}], "preferredVersion": {"version": b.split("/")[3]}} for b in KINDS if b.startswith("/apis/")]}
+                versions = [v["name"] for o in self.objects.values() if o.get("kind") == "CustomResourceDefinition" and path == f"/apis/{o['spec']['group']}" for v in o["spec"]["versions"]]
+                if versions:
+                    return 200, {"kind": "APIGroup", "versions": [{"version": v} for v in sorted(set(versions))]}
                 if path in self.objects:
                     return 200, self.objects[path]
                 found = self.list_at(path)
                 # For a group that it does not know, a real cluster answers with plain text.
                 return (200, found) if found else (404, status(404, "not found") if any(path.startswith(b + "/") for b in KINDS) else "404 page not found")
+            if method == "POST":
+                return self.make(path, query, json.loads(body))
             if method == "PATCH" and body.startswith("["):
                 return self.patch_owners(path, json.loads(body))
             if method == "PATCH":
@@ -237,6 +254,17 @@ class Cluster:
             name = path.split("/")[-1]
             for p in [p for p in self.objects if f"/namespaces/{name}/" in p]:
                 self.objects.pop(p, None)
+
+    def make(self, path, query, body):
+        """Only for an object that is not there. Its fields belong to the maker, as after any other change."""
+        path += "/" + body["metadata"]["name"]
+        if path in self.objects:
+            return 409, status(409, "already exists")
+        code, new = self.patch(path, query, body)
+        if code == 201:
+            new["metadata"]["managedFields"][0]["operation"] = "Update"
+            self.changed[-1] = ("POST", path)
+        return code, new
 
     def patch_owners(self, path, steps):
         """The only JSON patch that Rosarium sends: other owners for the same fields."""
@@ -288,6 +316,9 @@ class Cluster:
             remove(new, p)
         for p in sorted(wanted):
             write(new, p, read(body, p))
+        for p in {p[:i] for p in wanted for i, part in enumerate(p) if part.startswith("[")}:
+            names = [one["name"] for one in read(body, p)]
+            read(new, p).sort(key=lambda one: names.index(one["name"]) if one["name"] in names else len(names))
         if mine is None:
             mine = entry(manager, "Apply", body["apiVersion"], wanted)
             owners.append(mine)
