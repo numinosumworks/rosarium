@@ -51,7 +51,7 @@ priv fn git(folder: str, args: Vec<str>) -> Vec<u8> needs { std.sys.Process } fa
 
 priv struct Thing { path: str, body: Vec<u8> }
 
-priv fn place_order(t: Thing) -> u64 { if t.path.contains("/namespaces/") { 1 } else { 0 } }
+priv fn place_order(t: Thing) -> u64 { if t.path.starts_with("/api/v1/namespaces/") && !t.path["/api/v1/namespaces/".len()..].contains("/") { 0 } else { 1 } }
 
 priv fn field(text: str, name: str) -> str {
     for line in text.lines() { if line.trim().starts_with("$name: ") { return line.trim()[name.len() + 2..].clone() } }
