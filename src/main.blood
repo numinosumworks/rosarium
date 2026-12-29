@@ -23,6 +23,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys
 
 fn run_main(args: Vec<str>) -> (u8, str) needs { std.sys.Process, std.sys.Stdio, std.sys.Tty, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
     if args.len() == 1 && args[0] == "version" { return (0, version_json()) }
+    // An upgrade asks the new version for its service.
+    if args.len() == 1 && args[0] == "unit" { return (0, SERVICE.trim().clone()) }
     if args.len() > 0 && args[0] != "version" { return run_command(args[0], args.view_of()[1..]) }
     wrong_use()
 }

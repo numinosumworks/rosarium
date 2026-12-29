@@ -83,6 +83,7 @@ fn time_text(seconds: i64) -> str { if seconds == 0 { "" } else { std.time.forma
 priv fn all_faults(data: str, view: View) -> Vec<Fault> needs { Log, std.sys.Fs } {
     let faults = view.faults.clone()
     if view.rounds == 0 { faults.push(Fault { code: "STARTING", cause: "Rosarium has just started, and looks at the cluster for the first time", about: "rosarium", next: [read_step("status")] }) }
+    if data == DATA { if cut_off_fault() is .Some(f) { faults.push(f.clone()) } }
     if Log.stopped() is .Some(file) { faults.push(Fault { code: "DATA_UNREADABLE", cause: "$file cannot be written", about: file, next: [owner_step("check the free space and the folder $data")] }) }
     if read_change_limit(data).is_none() { faults.push(Fault { code: "DATA_DAMAGED", cause: "$CHANGE_LIMIT_FILE cannot be read, so the limit is $CHANGES_AN_HOUR", about: CHANGE_LIMIT_FILE, next: [owner_step("sudo rosarium limit $CHANGES_AN_HOUR")] }) }
     faults

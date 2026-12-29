@@ -121,6 +121,7 @@ const COMMANDS: str = "status, apps, diff, explain, doctor, report, sync, hold, 
 /// Runs the command of the tool `name` and returns the exit status and what to print. `doctor` ends
 /// with 1 when it found faults.
 fn run_command(name: str, args: [str]) -> (u8, str) needs { std.sys.Process, std.sys.Stdio, std.sys.Tty, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    if system_usage(name).is_some() { return run_on_system(name, args) }
     let .Some(usage) = usage_of(name) else { return (2, failure("UNKNOWN_COMMAND", "This command does not exist. There are $COMMANDS", read_step("status"))) }
     try {
         let options = tool_options(args)?

@@ -309,7 +309,8 @@ try:
         until(lambda s: fake.get(AT.format("configmaps", "site"))["data"]["a"] == "three")
         check("then the change by hand is put back", fake.get(AT.format("configmaps", "site"))["data"]["a"] == "three")
         status, answer = confirmed("confirm", str(raw(b'{"tool":"status"}\n')["waiting"][0]["number"]), owner=True)
-        until(lambda s: s["running_commit"] == fourth)
+        # The rest of the commit is in use already, so its number says nothing about the data.
+        until(lambda s: s["running_commit"] == fourth and AT.format("persistentvolumeclaims", "files") not in fake.all())
         check("the owner allows it, and the data is removed", answer.get("changed") and AT.format("persistentvolumeclaims", "files") not in fake.all(), answer)
 
         # --- the limit ---

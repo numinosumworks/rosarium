@@ -3,6 +3,7 @@
 It remembers which fields belong to whom, as server-side apply does. Real k3s stays the judge:
 `tools/cluster-test.py` checks the same things there.
 """
+import base64
 import copy
 import http.server
 import json
@@ -292,6 +293,10 @@ class Cluster:
         for key, one in (body.get("data") or {}).items() if kind[0] in ("ConfigMap", "Secret") else []:
             if not isinstance(one, str):
                 return 500, status(500, f"failed to create typed patch object: .data.{key}: expected string, got {one!r}")
+            try:
+                base64.b64decode(one if kind[0] == "Secret" else "", validate=True)
+            except ValueError:
+                return 500, status(500, f"failed to convert new object (web/{meta['name']}; /v1, Kind=Secret) to proper version (/v1): illegal base64 data: {one}")
         if kind[0] in ("Deployment", "StatefulSet") and "selector" not in body.get("spec", {}):
             return 422, status(422, f'{kind[0]} "{rest[-1]}" is invalid: spec.selector: Required value', "spec.selector")
         old, dry, force, manager = self.objects.get(path), "dryRun" in query, query.get("force") == "true", query["fieldManager"]

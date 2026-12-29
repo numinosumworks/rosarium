@@ -17,7 +17,7 @@ Read [the assignment](first-version.md) first, then continue from "Next".
 | 5 | Secrets | built, not reviewed |
 | 6 | Agent interface | built, not reviewed |
 | 7 | Terminal interface | built, not reviewed |
-| 8 | Install, upgrade, rollback, uninstall | open |
+| 8 | Install, upgrade, rollback, uninstall | busy |
 | 9 | Skills, documents, a fresh agent and the full list | open |
 
 ## Testing and when it is done
@@ -56,6 +56,9 @@ The list from [the design](../design.md). A box is ticked only after the command
 | A new app that never worked stays as it is | There is nothing to go back to, and its objects help to find the fault |
 | Restoring makes the recovery key an extra opening key of the new server, beside a new key of its own | Old files must open, and new ones must not depend on the old server |
 | `connect` gives Rosarium's account all rights in the cluster | Files can name every kind of object, also roles. The preview says so |
+| The terminal interface needs a window of 60 by 12 characters, not 80 by 24 as in Tinctura | It shows one list at a time |
+| After an upgrade, the new version has 60 seconds to be as well as the old one | It first reads the repository and compares the whole cluster |
+| `restore` joins the list of own objects with the one of now | An object that is in neither list would never be changed or deleted again |
 | `sync` needs no confirmation and does not count for the limit | It does nothing that would not happen within a minute |
 
 One thing to know: `.claude/settings.json` refuses `git push` to `main` with patterns that a command can be written around. It is the owner's file, so it is unchanged.
@@ -99,7 +102,6 @@ Nothing.
 
 ## Next
 
-1. Look at the runs `follow` and `agent` of the newest commit, and repair what is red.
-2. Read `docs/plans/review-step-2.md` in the branch `test/review-step-2`, and repair serious faults.
-3. A new agent reviews steps 3 to 6.
-4. Step 7, the terminal interface.
+1. Look at the runs of the newest commit, and repair what is red.
+2. A new agent reviews steps 3 to 6 in the branch `test/review-step-3-6`. Repair serious faults.
+3. Finish step 8, then step 9.

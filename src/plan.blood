@@ -280,7 +280,11 @@ priv fn check_new(o: Object, kind: Kind, path: str, all: Vec<Object>) needs { Cl
 }
 
 /// Whether the cluster itself has a fault. For a value of the wrong type it also answers with 500.
-priv fn is_broken(status: u16, why: std.json.Value) -> bool { status >= 500 && !text_in(why, ["message"]).contains("failed to create typed patch object") }
+priv fn is_broken(status: u16, why: std.json.Value) -> bool {
+    let message = text_in(why, ["message"])
+    // The second one comes for a value of a secret that is not Base64.
+    status >= 500 && !message.contains("failed to create typed patch object") && !message.contains("failed to convert new object")
+}
 
 priv fn cannot_check(o: Object, status: u16) -> Unreachable { Unreachable { why: "The cluster cannot check ${name_of(o.id)}. It answers with status $status" } }
 

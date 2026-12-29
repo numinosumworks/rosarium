@@ -205,7 +205,7 @@ folder(**whole, hidden=secret % ("data", base64.b64encode(b"another-secret").dec
 seen = rosarium("apply-all")
 check("a difference says that a secret changed, and no value", actions(seen) == [("Change", "Secret", "hidden")] and seen["changes"][0]["differences"] == [{"at": "data", "before": "hidden", "after": "hidden"}], seen)
 folder(**whole, hidden=secret % ("data", SECRET + "!"))
-check("a secret that the cluster refuses is refused", rosarium("apply-all")["code"] == "FILE_INVALID" if REAL else True)
+check("a secret that the cluster refuses is refused", rosarium("apply-all")["code"] == "FILE_INVALID")
 check("no answer has a value of a secret", not any(s in "".join(said) for s in (SECRET, coded, "another-secret", base64.b64encode(b"another-secret").decode())), said)
 
 TYPE = "apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata: {name: roses.garden.example}\nspec:\n  group: garden.example\n  scope: Namespaced\n  names: {kind: Rose, plural: roses, singular: rose, listKind: RoseList}\n  versions: [{name: v1, served: true, storage: true, schema: {openAPIV3Schema: {type: object, x-kubernetes-preserve-unknown-fields: true}}}]\n---\n"
