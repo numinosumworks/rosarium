@@ -73,6 +73,16 @@ One thing to know: `.claude/settings.json` refuses `git push` to `main` with pat
 |---|---|---|---|
 | 1 and 2 | [review-step-2.md](review-step-2.md), by an agent that did not write the code | 6 | All repaired. The 46 tests of the review pass, and `tools/check.sh` runs them: `python3 tools/review-step-2.py target/compare` |
 | 3 to 6 | [review-step-3-6.md](review-step-3-6.md), by another agent that did not write the code | 10, and 6 minor ones | All repaired. The 84 tests of the review pass, and one was added for a mistake in a repair. Workflow `review`: `python3 tools/review-step-3-6.py target/follow target/rosarium target/agecheck` |
+| 7 to 9 | [review-step-7-9.md](review-step-7-9.md), by a third agent that did not write the code | 3, and 4 minor ones | Repaired, except minor finding 4, see below. All 16 serious faults of the earlier reviews are repaired, the report says. The 35 tests of the review pass. Workflow `review`: `python3 tools/review-step-7-9.py target/rosarium target/follow target/agecheck` |
+
+What changed after the review of steps 7 to 9:
+
+- After `connect` and `follow`, the first look always waits for the owner, also for a cluster that was installed again at the same address, and for the same repository. `connect` now ends `hold` and forgets old confirmations, and its preview says so.
+- `backup` makes the copy where only root can write. It then hands it over into a new folder, after checking that the folder is private, empty and owned by root. The review's test of `cp` was replaced by one that runs this step, because the step that it tested is gone. `tools/install-test.py` lets an agent exchange the folder while root writes.
+- `restore` first makes its own copy, so nothing can change after the preview. The preview now also shows the server that is trusted and its key, a commit that is held, the change limit and the number of known objects. `backup` shows the checksum to compare. A backup with a key in it is refused, and old confirmations in it do not count.
+- `doctor --check-files` names a secret that is not encrypted, and an `.age` file without its beginning or end.
+- A full disk before an upgrade no longer leaves a wrong version for `rollback`, and a temporary file that disappears no longer stops a backup.
+- Finding 4 stays: after an upgrade that was cut off, `rollback` keeps the data as the new version left it. The good copy stays in `/var/lib/rosarium-before-TIME`. This matters only when a later version changes the form of its data.
 
 What changed after the review of steps 3 to 6:
 

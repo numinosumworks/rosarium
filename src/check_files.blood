@@ -42,7 +42,10 @@ priv fn look_in(root: str, inner: str, mut faults: Vec<Fault>, mut objects: Vec<
             continue
         }
         // Only the server has the key.
-        if path.ends_with(".age") { continue }
+        if path.ends_with(".age") {
+            if !is_whole_age(std.sys.Fs.read("$root/$path") ?? []) { faults.push(unusable(path, "this is no whole age file, so it was cut off or changed", "put the last good file back from Git, or make it again with rosarium secret")) }
+            continue
+        }
         look_at_file(root, path, mut faults, mut objects)
     }
 }
@@ -59,12 +62,19 @@ priv fn look_at_file(root: str, path: str, mut faults: Vec<Fault>, mut objects: 
             return
         }
         for o in read_objects([Source { path: path.clone(), text }])? {
+            if plain_secret(o) is .Some(f) { faults.push(f.clone()) }
             if foreign_kind(o) is .Some(f) { faults.push(f.clone()) } else { objects.push(o.clone()) }
         }
     } catch {
         std.sys.IoError { .. } | std.Malformed { .. } => faults.push(unusable(path, "the file cannot be read as text", "check its rights and what is in it"))
         Invalid { file, line, why } => faults.push(unusable(file, "line $line: $why", "repair the file"))
     }
+}
+
+/// Whether an encrypted file has its beginning and its end. Only the server can open it.
+priv fn is_whole_age(data: Vec<u8>) -> bool {
+    let text = std.text.from_utf8_lossy(data).trim().clone()
+    text.starts_with("age-encryption.org/v1") || text.starts_with(ARMOR_BEGIN) && text.ends_with("-----END AGE ENCRYPTED FILE-----")
 }
 
 /// Files that belong to another tool, before they are read as objects.

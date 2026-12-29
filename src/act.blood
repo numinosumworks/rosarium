@@ -94,6 +94,12 @@ fn plan_confirm(data: str, number: u64) -> Plan needs { Hub, std.sys.Fs } fails 
 /// The name of a server and its public key, as `known_hosts` has them.
 struct HostKey { line: str, print: str }
 
+/// How `ssh` shows a public key to people.
+fn key_print(key: str) -> Option<str> {
+    let bytes = std.enc.base64_decode_vec(std.bytes.of_str(key), .Standard) catch { std.Malformed { .. } => return .None }
+    .Some("SHA256:${std.enc.base64_str(std.crypto.sha256(bytes), .StandardNoPad)}")
+}
+
 /// Asks a server for its key. Nobody can say yet whether it is the right server. The owner does.
 priv fn host_key(host: str) -> HostKey needs { std.sys.Process } fails { Refused } {
     let cmd = std.sys.command("ssh-keyscan")
@@ -111,8 +117,8 @@ priv fn host_key(host: str) -> HostKey needs { std.sys.Process } fails { Refused
         for line in text.lines() {
             let words = line.split(" ")
             if words.len() != 3 || words[1] != kind { continue }
-            let key = std.enc.base64_decode_vec(std.bytes.of_str(words[2]), .Standard) catch { std.Malformed { .. } => continue }
-            return HostKey { line: "$host $kind ${words[2]}\n", print: "SHA256:${std.enc.base64_str(std.crypto.sha256(key), .StandardNoPad)}" }
+            let .Some(print) = key_print(words[2]) else { continue }
+            return HostKey { line: "$host $kind ${words[2]}\n", print }
         }
     }
     fail silent
@@ -149,7 +155,9 @@ fn plan_follow(place: Place, to: Followed) -> Plan needs { std.sys.Process, std.
         next.push(owner_step("add this key to the repository, with the right to read only: ${own_repository_key(data)?}"))
     }
     writes.push(FileWrite { path: "$data/$WISHES_FILE", text: .None })
-    writes.push(FileWrite { path: "$data/$SOURCE_FILE", text: .Some(std.json.encode(to)) })
+    // Not a time or a random value: the preview and the confirmation must write the same.
+    let before = (read_state<Progress>("$data/$PROGRESS_FILE") catch { Lost { .. } => .None }) ?? Progress {}
+    writes.push(FileWrite { path: "$data/$SOURCE_FILE", text: .Some(std.json.encode(Followed { repository: to.repository.clone(), branch: to.branch.clone(), after: sha256_hex(std.bytes.of_str(before.source))[..16].clone() })) })
     next.push(read_step("status"))
     Plan { effects: Effects { action: FOLLOW, target: to.repository.clone(), lines }, writes, next }
 }
@@ -161,8 +169,8 @@ fn is_usable(a: Access) -> bool {
 
 fn plan_connect(data: str, access: Access) -> Plan needs { std.sys.Fs } {
     let before = read_access(data)
-    let lines: Vec<str> = if before == .Some(access.clone()) { [] } else { ["Connects Rosarium with the cluster at ${access.server}", "Applies nothing there until you confirm the first look, which status then shows"] }
-    Plan { effects: Effects { action: CONNECT, target: access.server.clone(), lines }, writes: [FileWrite { path: "$data/$ACCESS_FILE", text: .Some(std.json.encode(access)) }], next: [read_step("status")] }
+    let lines: Vec<str> = if before == .Some(access.clone()) { [] } else { ["Connects Rosarium with the cluster at ${access.server}", "Applies nothing there until you confirm the first look, which status then shows", "Ends hold, and forgets what was confirmed before"] }
+    Plan { effects: Effects { action: CONNECT, target: access.server.clone(), lines }, writes: [FileWrite { path: "$data/$WISHES_FILE", text: .None }, FileWrite { path: "$data/$ACCESS_FILE", text: .Some(std.json.encode(access)) }], next: [read_step("status")] }
 }
 
 fn bad_key(code: str, why: str) -> Refused { Refused { code: code.clone(), cause: why.clone(), next: [owner_step("sudo rosarium recovery-key --restore")] } }

@@ -12,7 +12,7 @@ const PLAIN: str = "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: a, namespa
 
 test "plain files in the folders of apps can stay as they are" {
     provide { std.sys.MemFs } {
-        let seen = checked([("apps/site/all.yaml", PLAIN), ("apps/site/login.age", "x"), ("README.md", "text"), (".github/workflows/a.yml", "on: push")])
+        let seen = checked([("apps/site/all.yaml", PLAIN), ("apps/site/login.age", "-----BEGIN AGE ENCRYPTED FILE-----\nYWdl\n-----END AGE ENCRYPTED FILE-----\n"), ("README.md", "text"), (".github/workflows/a.yml", "on: push")])
         assert seen.healthy && seen.faults.is_empty()
     }
 }
@@ -39,5 +39,14 @@ test "an object that is there twice, and a folder that is not there, are faults"
         assert !checked([]).healthy
         let seen = checked([("apps/one/a.yaml", PLAIN), ("apps/two/a.yaml", PLAIN)])
         assert seen.faults.len() == 1 && seen.faults[0].cause.contains("also in")
+    }
+}
+
+test "a plain secret and an age file that was cut off are named before the commit" {
+    provide { std.sys.MemFs } {
+        let seen = checked([("apps/a/plain.yaml", "apiVersion: v1\nkind: Secret\nmetadata: {name: a, namespace: web}\nstringData: {password: example}\n"), ("apps/b/cut.age", "-----BEGIN AGE ENCRYPTED FILE-----\nYWdl\n")])
+        assert !seen.healthy && seen.faults.len() == 2
+        assert seen.faults.filter({ f => f.code == "SECRET_NOT_ENCRYPTED" && f.about == "apps/a/plain.yaml" }).len() == 1
+        assert seen.faults.filter({ f => f.code == "FILE_INVALID" && f.about == "apps/b/cut.age" }).len() == 1
     }
 }

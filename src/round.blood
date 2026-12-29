@@ -100,8 +100,7 @@ priv fn prepare(data: str, commit: str, p: Progress, own: Vec<Owned>, mut m: Mem
     let objects = read_objects(sources.filter({ s => !closed_apps.contains(app_of(s.path) ?? "") }))?
     let notes: Vec<Fault> = []
     for o in objects {
-        if o.id.group != "" || o.id.kind != "Secret" || o.file.ends_with(".age") { continue }
-        if !names_in(value_in(o.value, ["data"])).is_empty() || !names_in(value_in(o.value, ["stringData"])).is_empty() { notes.push(Fault { code: "SECRET_NOT_ENCRYPTED", cause: "${name_of(o.id)} is in the repository for everyone to read. Git remembers it, so it needs a new value", about: o.file.clone(), next: [Step { action: "secret", needs: "operate" }] }) }
+        if plain_secret(o) is .Some(f) { notes.push(f.clone()) }
     }
     let found = compare_all(objects, own, closed_apps)?
     judge(mut found.changes, found.objects, p.waited, mut found.kinds)?
@@ -147,12 +146,13 @@ priv fn sort_waiting(mut p: Progress, w: Wishes, r: Ready, mut view: View) -> Ve
     // A confirmed change that is no longer needed was done. When it is needed again, the owner is asked again.
     let prints = r.found.changes.map({ c => print_of(r, c) })
     let used: Vec<str> = p.used.filter({ u => u == accepted_mark(w) })
+    for a in w.approvals { if p.used.contains("${a.turn} ${a.hash}") { used.push("${a.turn} ${a.hash}") } }
     for a in w.approvals { for x in a.prints { if p.used.contains("${a.turn} $x") || !prints.contains(x) { used.push("${a.turn} $x") } } }
     p.used = used
     if !p.started {
         if r.found.changes.is_empty() { return [] }
         let first = waiting_of(mut p, "this is the first look at the repository", r, r.found.changes)
-        if !w.approvals.any({ a => a.commit == commit && a.hash == first.hash }) {
+        if !w.approvals.any({ a => a.commit == commit && a.hash == first.hash && !p.used.contains("${a.turn} ${a.hash}") }) {
             view.waiting.push(first)
             return []
         }
@@ -245,9 +245,14 @@ priv fn round_inner(data: str, pace: Pace, mut p: Progress, mut m: Memory, with_
     view.source = .Some(from.clone())
     let w = read_state<Wishes>("$data/$WISHES_FILE")? ?? Wishes {}
     // Another repository or cluster is a new beginning, which the owner confirms.
-    let key = "${from.repository} ${from.branch} ${(read_access(data) ?? Access { server: "", ca: "", token: "" }).server}"
+    let access = read_access(data) ?? Access { server: "", ca: "", token: "" }
+    // A cluster that is installed again can have the same address, but never the same account.
+    let key = "${from.repository} ${from.branch} ${from.after} ${access.server} ${sha256_hex(std.bytes.of_str("${access.ca} ${access.token}"))[..16]}"
     if p.source != key {
-        p = Progress { source: key, next_number: p.next_number, tries: w.tries, used: p.used.clone() }
+        // Every answer from before was about something else, also when a backup brought it back.
+        let used: Vec<str> = if w.accepted == "" { [] } else { [accepted_mark(w)] }
+        for a in w.approvals { used.push("${a.turn} ${a.hash}"); for x in a.prints { used.push("${a.turn} $x") } }
+        p = Progress { source: key, next_number: p.next_number, tries: w.tries, used }
         m.fetched = 0
     }
     if with_fetch || m.fetched == 0 || w.accepted == m.rewritten && m.rewritten != "" { look_at_branch(data, from, pace, w, mut p, mut m) }
@@ -512,4 +517,10 @@ fn run_rounds(data: str, pace: Pace) needs { Hub, Log, std.sys.Process, std.sys.
             }
         } else { provide { Cluster.Nowhere, OwnList.File(data) } { follow_all(data, pace, mut p, mut m, false, access) } }
     }
+}
+
+/// The warning for a secret that everybody who sees the repository can read.
+fn plain_secret(o: Object) -> Option<Fault> {
+    if o.id.group != "" || o.id.kind != "Secret" || o.file.ends_with(".age") || names_in(value_in(o.value, ["data"])).is_empty() && names_in(value_in(o.value, ["stringData"])).is_empty() { return .None }
+    .Some(Fault { code: "SECRET_NOT_ENCRYPTED", cause: "${name_of(o.id)} is in the repository for everyone to read. Git remembers it, so it needs a new value", about: o.file.clone(), next: [Step { action: "secret", needs: "operate" }] })
 }

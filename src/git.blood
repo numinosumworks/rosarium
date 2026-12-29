@@ -3,7 +3,12 @@ namespace rosarium
 /// Where the files come from.
 @derive(std.Eq, std.Json)
 @std.Json(deny_unknown_fields)
-pub struct Followed { repository: str, branch: str }
+pub struct Followed {
+    repository: str,
+    branch: str,
+    /// Stands for what was followed before, so that choosing the same one again is a new beginning, too.
+    after: str = "",
+}
 
 /// Git could not do something. `why` holds nothing that the server on the other side wrote.
 @derive(std.Eq, std.Show)

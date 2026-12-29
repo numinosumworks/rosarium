@@ -152,3 +152,17 @@ test "text from others cannot control the terminal" {
         for line in text.lines() { assert !line.starts_with("root#") }
     }
 }
+
+test "the same repository again is a new beginning, and its confirmation does not depend on the time" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Null, std.sys.Random.Live, std.sys.SystemProcess, Log.Files("/data"), Hub.Live, Manage.Server(PLACE) } {
+        std.sys.Fs.make_dir_all("/data")?
+        let args = "{\"repository\":\"/repo\",\"branch\":\"main\"}"
+        let preview = as_user(0, "follow", args, "")?
+        std.sys.Clock.Test.advance(std.time.seconds(5))
+        assert as_user(0, "follow", args, preview.confirm)?.changed
+        let first = read_state<Followed>("/data/$SOURCE_FILE")?
+        std.sys.write_text("/data/$PROGRESS_FILE", std.json.encode(Progress { source: "/repo main" }))?
+        assert confirmed(0, "follow", args)?.changed
+        assert first.is_some() && read_state<Followed>("/data/$SOURCE_FILE")? != first
+    }
+}

@@ -8,6 +8,13 @@ const BACKUP_FILE: str = "rosarium-backup.json"
 /// What is secret or belongs to one server only. It is in no backup, and a restore leaves it as it is.
 const KEYS: [str; 3] = [ACCESS_FILE, KEY_FILE, AGE_KEY_FILE]
 
+const BACKUP_PART: str = "/var/lib/rosarium-backup.part"
+
+/// Copies the finished backup `$2` into the new folder `$1`. Whoever owns the folder around it can put
+/// something else there meanwhile. After `cd` that no longer matters, and the folder must be the one
+/// that root just made: private, and empty.
+const HAND_OVER: str = r#"cd -P -- "$1" && [ "$(stat -c %u:%a .)" = 0:700 ] && [ -z "$(ls -A .)" ] && cp -a -- "$2/." ."#
+
 /// What a backup says about itself.
 @derive(std.Json)
 struct BackupInfo { v: u64, version: str, time: str }
@@ -21,17 +28,26 @@ fn backup_state(folder: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys
     if !is_there(DATA) { fail stopped("NOT_INSTALLED", "There is no data of Rosarium here", again) }
     let time = std.time.format_rfc3339(std.sys.Clock.wall())
     let place = "${std.path.normalize(folder)}/rosarium-backup-${time.replace(":", "-")[0..19]}Z"
-    let effects = Effects { action: BACKUP, target: place.clone(), lines: ["Saved which repository Rosarium follows, which objects it made, what the owner confirmed, and its logs, in $place"] }
+    let effects = Effects { action: BACKUP, target: place.clone(), lines: ["Saved which repository Rosarium follows, which objects it made, and its logs, in $place"] }
     try {
         if !is_there(folder) { fail Unfit { why: "The folder $folder does not exist" } }
         if is_there(place) { fail Unfit { why: "$place exists already" } }
-        errdefer { remove_all([place.clone()]) ?? () }
+        // Somebody else may own the folder, so everything is made where only root can write.
+        remove_all([BACKUP_PART])?
+        let _ = run_system("install", ["-d", "-m", "0700", BACKUP_PART])?
+        defer { remove_all([BACKUP_PART]) ?? () }
         let leaves_out: Vec<str> = [REPO_FOLDER]
         for k in KEYS { leaves_out.push(k.clone()) }
-        copy_state("$place/data", leaves_out)?
+        copy_state("$BACKUP_PART/data", leaves_out)?
         // `restore` would refuse a link, and then it is too late.
-        let _ = sum_of_folder("$place/data")?
-        write_info(place, time)?
+        let sum = sum_of_folder("$BACKUP_PART/data")?
+        write_info(BACKUP_PART, time)?
+        let _ = run_system("mkdir", ["-m", "0700", "--", place.clone()])?
+        let _ = run_system("sh", ["-c", HAND_OVER, "sh", place.clone(), BACKUP_PART]) catch { Unfit { .. } => {
+            remove_all([place.clone()]) ?? ()
+            fail Unfit { why: "$place cannot be written, or it cannot be kept private" }
+        } }
+        effects.lines.push("Its files have the checksum ${sum[..16]}. Write it down, because restore shows it again")
     } catch { Unfit { why } => fail stopped("BACKUP_FAILED", why, again) }
     done_answer(effects, ["The keys and the access to the cluster are not in it, because they are secret. On another server, run after the restore: sudo rosarium connect, sudo rosarium recovery-key --restore, and sudo rosarium follow REPOSITORY BRANCH"])
 }
@@ -53,30 +69,36 @@ fn sum_of_folder(folder: str) -> str needs { std.sys.Fs } fails { Unfit } {
 fn restore_state(place: str, confirm: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Refused } {
     must_be_ready()?
     let again = "sudo rosarium backup FOLDER"
-    let info = try { std.json.decode<BackupInfo>(std.sys.Fs.read_text("$place/$BACKUP_FILE")?)? } catch { std.sys.IoError { .. } | std.Malformed { .. } | std.json.Bad { .. } => fail stopped("BACKUP_FAILED", "$place is not a backup of Rosarium", again) }
+    // Others may be able to change the backup, so everything here is about a copy that only root can write.
+    try {
+        remove_all([RESTORE_FROM])?
+        let _ = run_system("install", ["-d", "-m", "0700", RESTORE_FROM])?
+        let _ = run_system("cp", ["-a", "--", "$place/data", "$place/$BACKUP_FILE", "$RESTORE_FROM/"])?
+    } catch { Unfit { .. } => {
+        remove_all([RESTORE_FROM]) ?? ()
+        fail stopped("BACKUP_FAILED", "$place is not a backup of Rosarium", again)
+    } }
+    defer { remove_all([RESTORE_FROM]) ?? () }
+    let info = try {
+        if std.sys.Fs.lstat("$RESTORE_FROM/$BACKUP_FILE")?.kind != .File { fail stopped("BACKUP_FAILED", "$place is not a backup of Rosarium", again) }
+        std.json.decode<BackupInfo>(std.sys.Fs.read_text("$RESTORE_FROM/$BACKUP_FILE")?)?
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } | std.json.Bad { .. } => fail stopped("BACKUP_FAILED", "$place is not a backup of Rosarium", again)
+        Refused { code, cause, next } => fail Refused { code, cause, next }
+    }
     // Rosarium made its own copies on this server, and after a rollback theirs is the newer version.
     let is_own_copy = std.path.normalize(place).starts_with(STATE_BEFORE)
     if info.v != 1 || version_parts(info.version).is_none() { fail stopped("BACKUP_FAILED", "The backup does not say which version made it", again) }
     if !is_own_copy && is_older(VERSION, info.version) { fail stopped("BACKUP_FAILED", "The backup was made by the newer version ${quoted(info.version)}", "upgrade Rosarium first") }
-    let sum = sum_of_folder("$place/data") catch { Unfit { why } => fail stopped("BACKUP_FAILED", why, again) }
-    let from = read_state<Followed>("$place/data/$SOURCE_FILE") catch { Lost { .. } => fail stopped("BACKUP_FAILED", "$SOURCE_FILE in the backup is damaged", again) }
-    let effects = Effects { action: RESTORE, target: place.clone(), lines: [
-        "Replaces what Rosarium knows with that of ${quoted(info.time)}",
-        if from is .Some(f) { "Follows ${quoted(f.branch)} of ${quoted(f.repository)} afterwards" } else { "Follows no repository afterwards" },
-        "The keys, the access to the cluster, and what Rosarium made since then stay known",
-        "The files in the backup have the checksum ${sum[..16]}",
-        APPS_STAY,
-        "If Rosarium is not healthy with them, those of now come back",
-    ] }
-    if is_there("$place/data/$PAUSE_FILE") { effects.lines.push("The emergency stop is on afterwards, as in the backup") }
+    let sum = sum_of_folder("$RESTORE_FROM/data") catch { Unfit { why } => fail stopped("BACKUP_FAILED", why, again) }
+    if !is_own_copy { for k in KEYS { if is_there("$RESTORE_FROM/data/$k") { fail stopped("BACKUP_FAILED", "$k is in the backup, but Rosarium never puts a key there", again) } } }
+    let effects = Effects { action: RESTORE, target: place.clone(), lines: ["Replaces what Rosarium knows with that of ${quoted(info.time)}"] }
+    for l in brought_along("$RESTORE_FROM/data") catch { Unfit { why } => fail stopped("BACKUP_FAILED", why, again) } { effects.lines.push(l.clone()) }
+    for l in ["The keys, the access to the cluster, and what Rosarium made since then stay known", "The files in the backup have the checksum ${sum[..16]}. The command backup showed the same one", APPS_STAY, "If Rosarium is not healthy with them, those of now come back"] { effects.lines.push(l.clone()) }
+    if is_there("$RESTORE_FROM/data/$PAUSE_FILE") { effects.lines.push("The emergency stop is on afterwards, as in the backup") }
     if unless_confirmed(effects, "restore ${shell_word(place)}", confirm) is .Some(preview) { return preview }
     with_log(effects, "BACKUP_FAILED", LOOK_AT_LOG) { => try {
-        // Others may be able to change the backup, so it is checked again where only root can write.
-        remove_all([RESTORE_FROM])?
-        let _ = run_system("install", ["-d", "-m", "0700", RESTORE_FROM])?
-        defer { remove_all([RESTORE_FROM]) ?? () }
-        let _ = run_system("cp", ["-a", "$place/data", "$RESTORE_FROM/data"])?
-        if sum_of_folder("$RESTORE_FROM/data")? != sum { fail Unfit { why: "The backup was changed after the preview. Nothing was changed" } }
+        forget_answers("$RESTORE_FROM/data")?
         save_state()?
         try {
             let _ = run_system("systemctl", ["stop", "rosarium"])?
@@ -93,4 +115,31 @@ fn restore_state(place: str, confirm: str) -> str needs { std.sys.Process, std.s
         std.sys.Fs.remove(UNFINISHED) ?? ()
     } }?
     done_answer(effects, [])
+}
+
+/// What the owner would decide again with a backup, for the preview.
+fn brought_along(folder: str) -> Vec<str> needs { std.sys.Fs } fails { Unfit } {
+    let lines: Vec<str> = []
+    let from = read_state<Followed>("$folder/$SOURCE_FILE") catch { Lost { .. } => fail Unfit { why: "$SOURCE_FILE in the backup is damaged" } }
+    lines.push(if from is .Some(f) { "Follows ${quoted(f.branch)} of ${quoted(f.repository)} afterwards" } else { "Follows no repository afterwards" })
+    if is_there("$folder/$HOSTS_FILE") {
+        let words = (std.sys.Fs.read_text("$folder/$HOSTS_FILE") ?? "").split(" ")
+        let print: Option<str> = if words.len() == 3 && !words[0].contains("*") && !words[0].contains(",") { key_print(words[2].trim()) } else { .None }
+        let .Some(key) = print else { fail Unfit { why: "$HOSTS_FILE in the backup is damaged" } }
+        lines.push("Trusts the server ${quoted(words[0])} with the key $key")
+    }
+    let w = (read_state<Wishes>("$folder/$WISHES_FILE") catch { Lost { .. } => fail Unfit { why: "$WISHES_FILE in the backup is damaged" } }) ?? Wishes {}
+    if w.held != "" { lines.push("Stays at commit ${quoted(w.held)} until continue") }
+    lines.push("Allows ${change_limit(folder)} changes in an hour to agents")
+    lines.push("Knows ${own_in(folder).len()} objects as its own")
+    lines.push("What was confirmed before the backup has to be confirmed again when it is not done")
+    lines
+}
+
+/// Answers of the owner do not come from a file that others may have changed.
+fn forget_answers(folder: str) needs { std.sys.Fs } fails { Unfit } {
+    let old = (read_state<Wishes>("$folder/$WISHES_FILE") catch { Lost { .. } => fail Unfit { why: "$WISHES_FILE in the backup is damaged" } }) ?? Wishes {}
+    old.approvals = []
+    old.accepted = ""
+    put_text("$folder/$WISHES_FILE", std.json.encode(old))?
 }

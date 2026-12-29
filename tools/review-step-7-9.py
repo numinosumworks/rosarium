@@ -985,22 +985,39 @@ def _():
 
 @test("late: the copy of a backup does not write through a link that somebody else put there")
 def _():
-    # Only the copy step of `copy_state`, with the same words, because the whole command needs an administrator.
-    with open(os.path.join(ROOT, "src/install.blood")) as file:
-        need('run_system("cp", ["-a", "$DATA/${e.name}", "$to/"])' in file.read(), "the copy step is another one now, so this test shows nothing")
-    cp = next((p for p in ("/opt/homebrew/bin/gcp", "/bin/cp") if os.path.exists(p) and b"GNU" in subprocess.run([p, "--version"], capture_output=True).stdout), None)
-    need(cp, "this test needs the cp of GNU, as Debian has it")
-    data, to, victim = (os.path.join(work, "cp-" + n) for n in ("data", "to", "victim"))
-    os.makedirs(data)
-    os.makedirs(to)
-    for path, text in ((os.path.join(data, "source.json"), "from Rosarium"), (victim, "a file of the system")):
-        with open(path, "w") as file:
-            file.write(text)
-    os.symlink(victim, os.path.join(to, "source.json"))
-    subprocess.run([cp, "-a", os.path.join(data, "source.json"), to + "/"], capture_output=True)
-    with open(victim) as file:
-        text = file.read()
-    need(text == "a file of the system", ("the file behind the link now has the text", text))
+    # Changed with the repair of finding 2: runs the step that hands a backup over, as the user of this test instead of root.
+    with open(os.path.join(ROOT, "src/backup.blood")) as file:
+        step = next(line for line in file if line.startswith("const HAND_OVER")).split('r#"')[1].rsplit('"#', 1)[0]
+    need("= 0:700" in step, step)
+    step = step.replace("= 0:700", f"= {os.getuid()}:700")
+    gnu = "/opt/homebrew/opt/coreutils/libexec/gnubin:" + os.environ["PATH"]
+    if b"GNU" not in subprocess.run(["cp", "--version"], capture_output=True, env={"PATH": gnu}).stdout:
+        raise AssertionError("this test needs the cp of GNU, as Debian has it")
+    part = os.path.join(work, "cp-part")
+    os.makedirs(part + "/data")
+    with open(part + "/data/source.json", "w") as file:
+        file.write("from Rosarium")
+
+    def hand_over(place):
+        return subprocess.run(["sh", "-c", step, "sh", place, part], env={"PATH": gnu}, capture_output=True, text=True)
+
+    def folder(name, mode=0o700):
+        path = os.path.join(work, "cp-" + name)
+        os.mkdir(path, mode)
+        os.chmod(path, mode)
+        return path
+    good = folder("good")
+    done = hand_over(good)
+    need(done.returncode == 0 and os.path.isfile(good + "/data/source.json"), done)
+    victim = folder("victim")
+    with open(victim + "/file", "w") as file:
+        file.write("of the system")
+    trap, shared, link = folder("trap"), folder("shared", 0o755), os.path.join(work, "cp-link")
+    os.symlink(victim, trap + "/data")
+    os.symlink(victim, link)
+    for place in (trap, shared, link, os.path.join(work, "cp-nothing")):
+        need(hand_over(place).returncode != 0, ("accepted", place))
+    need(os.listdir(victim) == ["file"] and os.listdir(shared) == [], "something was written")
 
 
 # --- run them ------------------------------------------------------------------------------------

@@ -210,7 +210,8 @@ fn copy_state(to: str, leaves_out: Vec<str>) needs { std.sys.Process, std.sys.Fs
     let _ = run_system("install", ["-d", "-m", "0700", std.path.parent(to) ?? "/", to.clone()])?
     for e in std.sys.Fs.list(DATA) catch { std.sys.IoError { .. } => fail Unfit { why: "$DATA cannot be read" } } {
         if leaves_out.contains(e.name) { continue }
-        let _ = run_system("cp", ["-a", "$DATA/${e.name}", "$to/"])?
+        // The service still runs, and removes its temporary files at any time.
+        let _ = run_system("cp", ["-a", "$DATA/${e.name}", "$to/"]) catch { Unfit { why } => if is_there("$DATA/${e.name}") { fail Unfit { why } } else { "" } }
     }
 }
 
@@ -266,7 +267,11 @@ fn change_program(candidate: str, version: str, before: Option<StatusReport>) ne
     let unit_now = std.sys.Fs.read_text(UNIT) ?? SERVICE
     let unit_before = if is_cut_off { run_system(UNCHECKED, ["unit"]) ?? unit_now } else { unit_now }
     if !is_cut_off { put_program(PROGRAM, UNCHECKED)? }
-    save_state()?
+    save_state() catch { Unfit { why } => {
+        // Otherwise the next rollback would offer the version that runs already.
+        if !is_cut_off { std.sys.Fs.remove(UNCHECKED) ?? () }
+        fail Unfit { why }
+    } }
     try {
         put_program(candidate, PROGRAM)?
         write_unit(unit)?
