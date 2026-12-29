@@ -1266,6 +1266,17 @@ def _(w):
     need("broken" not in json.dumps(there("StatefulSet", "db")["spec"]), ("the broken version stays", seen["apps"], seen["faults"]))
 
 
+@test("late: an app whose first half does not work goes back, also while its other half waits")
+def _(w):
+    w.begin({"base": space(), "db": stateful("db", 3, DELETING) + program("front")})
+    w.commit({"apps/db/all.yaml": stateful("db", 1, DELETING) + program("front", "broken:2")})
+    w.until(lambda v: v["waiting"] and "broken" in json.dumps(there("Deployment", "front")["spec"]))
+    need("broken" in json.dumps(there("Deployment", "front")["spec"]), "the first half was not applied")
+    seen = w.until(lambda v: "broken" not in json.dumps(there("Deployment", "front")["spec"]), 25)
+    need("broken" not in json.dumps(there("Deployment", "front")["spec"]), ("it stays broken until the owner answers", seen["apps"], seen["waiting"]))
+    need(there("StatefulSet", "db")["spec"]["replicas"] == 3, "LOST")
+
+
 @test("late: an app that went back is not tried again and again when an object moved to another app")
 def _(w):
     w.begin({"base": space(), "a": program("a") + config("moved"), "b": config("x")})

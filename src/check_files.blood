@@ -27,12 +27,18 @@ priv fn look_in(root: str, inner: str, mut faults: Vec<Fault>, mut objects: Vec<
             if e.name != ".git" { look_in(root, path, mut faults, mut objects, mut outside) }
             continue
         }
+        if path.starts_with(APPS) {
+            if !(e.kind is .File) {
+                faults.push(unusable(path, "this is a link, and Rosarium does not follow links", "put the file itself there"))
+                continue
+            }
+            if app_of(path).is_none() && app_of(small_letters(path)).is_some() {
+                faults.push(unusable(path, "the end of the name must be in small letters, such as .yaml", "rename it"))
+                continue
+            }
+        }
         if app_of(path).is_none() {
             if !e.name.starts_with(".") && !inner.starts_with(".") && (path.ends_with(".yaml") || path.ends_with(".yml")) { outside.push(path) }
-            continue
-        }
-        if !(e.kind is .File) {
-            faults.push(unusable(path, "this is a link, and Rosarium does not follow links", "put the file itself there"))
             continue
         }
         // Only the server has the key.

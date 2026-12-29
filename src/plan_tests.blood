@@ -34,7 +34,7 @@ test "stringData becomes data, so an old value does not stay" {
 }
 
 test "a hidden difference has no value and no name of one" {
-    let all: Vec<Difference> = [Difference { at: "data.password", before: "hunter2", after: "x" }, Difference { at: "data.other", before: "nothing", after: "y" }, Difference { at: "metadata.labels.a", before: "1", after: "2" }]
+    let all: Vec<RawDifference> = [RawDifference { at: "data.password", before: text_value("hunter2"), after: text_value("x") }, RawDifference { at: "data.other", before: text_value("nothing"), after: text_value("y") }, RawDifference { at: "metadata.labels.a", before: text_value("1"), after: text_value("2") }]
     assert hide(all).map({ d => "${d.at} ${d.before} ${d.after}" }) == ["data hidden hidden", "metadata hidden hidden"]
 }
 

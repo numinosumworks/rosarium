@@ -143,9 +143,12 @@ fn list_files(data: str, commit: str) -> Vec<Listed> needs { std.sys.Process } f
         let words = entry[..tab].clone().split(" ").filter({ w => w != "" })
         if words.len() != 4 || tab + 1 >= entry.len() { fail GitFailed { why: "git gave a list that cannot be read" } }
         let path = entry[tab + 1..].clone()
-        if app_of(path).is_none() { continue }
         if words[0] == "120000" { fail Invalid { file: visible(path), line: 0, why: "this is a link, and Rosarium does not follow links" } }
         if words[1] != "blob" { fail Invalid { file: visible(path), line: 0, why: "this is not a file" } }
+        if app_of(path).is_none() {
+            if app_of(small_letters(path)).is_some() { fail Invalid { file: visible(path), line: 0, why: "the end of the name must be in small letters, such as .yaml" } }
+            continue
+        }
         let size = std.num.parse_u64(words[3]) ?? 0
         if size > MAX_FILE { fail Invalid { file: visible(path), line: 0, why: "the file is larger than 1.5 MB" } }
         total += size
@@ -153,6 +156,12 @@ fn list_files(data: str, commit: str) -> Vec<Listed> needs { std.sys.Process } f
         if files.len() > MAX_FILES || total > MAX_BYTES { fail Invalid { file: "apps", line: 0, why: "there are more than $MAX_FILES files or 32 MB of them" } }
     }
     files
+}
+
+priv fn small_letters(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for b in std.bytes.of_str(text) { out.push_byte(if b >= 'A' && b <= 'Z' { b + 32 } else { b }) }
+    std.text.from_utf8_lossy(out)
 }
 
 /// Reads one file by its number. The number is made from what is in it, so it never changes.

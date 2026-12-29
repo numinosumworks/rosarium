@@ -13,9 +13,9 @@ priv fn is_by_hand(entry: std.json.Value) -> bool {
 }
 
 /// The fields that people added, and that no file has. Server-side apply alone would leave them.
-fn extra_fields(value: std.json.Value, version: str) -> Vec<Difference> {
+fn extra_fields(value: std.json.Value, version: str) -> Vec<RawDifference> {
     let mine = managed_fields(value)
-    let found: Vec<Difference> = []
+    let found: Vec<RawDifference> = []
     for m in list_in(value, ["metadata", "managedFields"]) {
         if is_by_hand(m) && is_same_version(m, version) { add_extra(mine, value_in(m, ["fieldsV1"]), value, "", mut found) }
     }
@@ -27,16 +27,16 @@ priv fn is_same_version(entry: std.json.Value, version: str) -> bool {
     full == version || full.ends_with("/$version")
 }
 
-priv fn add_extra(mine: std.json.Value, theirs: std.json.Value, now: std.json.Value, at: str, mut found: Vec<Difference>) {
+priv fn add_extra(mine: std.json.Value, theirs: std.json.Value, now: std.json.Value, at: str, mut found: Vec<RawDifference>) {
     for key in names_in(theirs) {
-        if key == "." || found.len() >= MAX_DIFFERENCES { continue }
+        if key == "." { continue }
         let inner = value_in(theirs, [key.clone()])
         let own = value_in(mine, [key.clone()])
         // A field that is Rosarium's as a whole has nothing extra in it.
         if own.is_object() && own.len() == 0 { continue }
         let (value, place) = step_into(now, key, at)
         if value.is_null() { continue }
-        if inner.len() == 0 { found.push(Difference { at: visible(place), before: shown(value), after: "nothing" }) } else { add_extra(own, inner, value, place, mut found) }
+        if inner.len() == 0 { found.push(RawDifference { at: place.clone(), before: value.clone(), after: .Null }) } else { add_extra(own, inner, value, place, mut found) }
     }
 }
 

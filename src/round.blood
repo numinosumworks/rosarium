@@ -135,7 +135,8 @@ priv fn waiting_of(mut p: Progress, why: str, r: Ready, changes: Vec<Change>) ->
     let prints = changes.map({ c => print_of(r, c) })
     let hash = sha256_hex(std.bytes.of_str("$why ${std.text.join(prints, " ")}"))
     let loses: Vec<str> = []
-    for c in changes { for l in c.loses { loses.push(l.clone()) } }
+    // A claim is also in the list of its namespace.
+    for c in changes { for l in c.loses { if !loses.contains(l) { loses.push(l.clone()) } } }
     Waiting { number: number_for(mut p, hash), why: why.clone(), commit: r.commit.clone(), does: changes.map({ c => change_line(c) }), loses, hash, prints }
 }
 
@@ -143,6 +144,11 @@ priv fn waiting_of(mut p: Progress, why: str, r: Ready, changes: Vec<Change>) ->
 priv fn sort_waiting(mut p: Progress, w: Wishes, r: Ready, mut view: View) -> Vec<Change> {
     let commit = r.commit.clone()
     let approved: Vec<str> = []
+    // A confirmed change that is no longer needed was done. When it is needed again, the owner is asked again.
+    let prints = r.found.changes.map({ c => print_of(r, c) })
+    let used: Vec<str> = p.used.filter({ u => u == accepted_mark(w) })
+    for a in w.approvals { for x in a.prints { if p.used.contains("${a.turn} $x") || !prints.contains(x) { used.push("${a.turn} $x") } } }
+    p.used = used
     if !p.started {
         if r.found.changes.is_empty() { return [] }
         let first = waiting_of(mut p, "this is the first look at the repository", r, r.found.changes)
@@ -152,7 +158,7 @@ priv fn sort_waiting(mut p: Progress, w: Wishes, r: Ready, mut view: View) -> Ve
         }
         p.started = true
     }
-    for a in w.approvals { if a.commit == commit { for x in a.prints { approved.push(x.clone()) } } }
+    for a in w.approvals { if a.commit == commit { for x in a.prints { if !p.used.contains("${a.turn} $x") { approved.push(x.clone()) } } } }
     let free: Vec<Change> = []
     let groups: Map<str, Vec<Change>> = Map.new()
     let still: Vec<Id> = []
@@ -169,6 +175,9 @@ priv fn sort_waiting(mut p: Progress, w: Wishes, r: Ready, mut view: View) -> Ve
     free
 }
 
+/// Stands for the new history that the owner accepted.
+priv fn accepted_mark(w: Wishes) -> str { "history ${w.accepted_turn} ${w.accepted}" }
+
 /// Reads the branch. A commit that does not follow from the last one is only remembered.
 priv fn look_at_branch(data: str, from: Followed, pace: Pace, w: Wishes, mut p: Progress, mut m: Memory) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
     try {
@@ -177,7 +186,12 @@ priv fn look_at_branch(data: str, from: Followed, pace: Pace, w: Wishes, mut p: 
         m.git_fault = ""
         m.rewritten = ""
         if head == p.head { return }
-        if p.head == "" || w.accepted == head || contains_commit(data, head, p.head) { p.head = head } else { m.rewritten = head }
+        let is_accepted = w.accepted == head && !p.used.contains(accepted_mark(w))
+        if p.head == "" || is_accepted || contains_commit(data, head, p.head) {
+            p.head = head
+            // It was an answer about the history of that moment.
+            if w.accepted != "" && !p.used.contains(accepted_mark(w)) { p.used.push(accepted_mark(w)) }
+        } else { m.rewritten = head }
     } catch { GitFailed { why } => m.git_fault = why }
 }
 
@@ -228,7 +242,7 @@ priv fn round_inner(data: str, pace: Pace, mut p: Progress, mut m: Memory, with_
     // Another repository or cluster is a new beginning, which the owner confirms.
     let key = "${from.repository} ${from.branch} ${(read_access(data) ?? Access { server: "", ca: "", token: "" }).server}"
     if p.source != key {
-        p = Progress { source: key, next_number: p.next_number, tries: w.tries }
+        p = Progress { source: key, next_number: p.next_number, tries: w.tries, used: p.used.clone() }
         m.fetched = 0
     }
     if with_fetch || m.fetched == 0 || w.accepted == m.rewritten && m.rewritten != "" { look_at_branch(data, from, pace, w, mut p, mut m) }
@@ -249,6 +263,9 @@ priv fn round_inner(data: str, pace: Pace, mut p: Progress, mut m: Memory, with_
     let choices: Vec<str> = [if w.held != "" { w.held.clone() } else { p.head.clone() }]
     if p.running != "" { choices.push(p.running.clone()) }
     if p.worked.len() > 0 { choices.push(p.worked[p.worked.len() - 1].commit.clone()) }
+    // The old commit was lost with the copy, and the server has only the new history. Nothing can be
+    // compared until the owner accepts that or somebody brings the old one back.
+    if m.rewritten != "" && !choices.any({ c => has_commit(data, c) }) { return }
     let ready: Option<Ready> = .None
     for i in 0..choices.len() {
         if ready.is_some() || choices[..i].any({ c => c == choices[i] }) || i > 0 && !has_commit(data, choices[i]) { continue }
@@ -270,7 +287,9 @@ priv fn round_inner(data: str, pace: Pace, mut p: Progress, mut m: Memory, with_
     view.notes = r.notes.clone()
     if r.commit != p.running { log_event(Event { event: "commit chosen", about: r.commit.clone() }) }
     p.running = r.commit.clone()
-    p.fallen = r.fallen.clone()
+    // Another commit is only used because the wanted one cannot be read. That says nothing new about
+    // what failed, and without it the broken version would be tried without end.
+    if r.commit == choices[0] { p.fallen = r.fallen.clone() }
     set_trials(mut p, r.targets)
     let free = sort_waiting(mut p, w, r, mut view)
     save_progress(data, p, mut m)?
@@ -347,7 +366,9 @@ priv fn apply_free(data: str, free: Vec<Change>, r: Ready, mut p: Progress, mut 
             std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path }
         }
     }
-    if left.is_empty() && !free.is_empty() || r.found.changes.is_empty() { p.applied = state }
+    // An object that the cluster is still deleting can stay for long, and was done as far as possible.
+    let is_done = free.all({ c => c.action == .Wait || !left.contains(c.id) })
+    if is_done && !free.is_empty() || r.found.changes.is_empty() { p.applied = state }
     left
 }
 
@@ -376,8 +397,11 @@ priv fn look_at_apps(data: str, pace: Pace, targets: Vec<Version>, objects: Vec<
         if view.waiting.any({ q => q.why.contains("the app ${t.app} ") }) && state.why == "" { state.state = "waiting"; state.why = "a part of it waits for the owner" }
         for f in view.faults { if f.code == "SECRET_CANNOT_BE_OPENED" || f.code == "KEY_MISSING" { if app_of(f.about) == .Some(t.app.clone()) { state.state = "not readable"; state.why = f.cause.clone() } } }
         let at = p.trials.find_index({ x => x.app == t.app && x.print == t.print })
+        // Its new files are not all in use while a part waits, so nobody knows yet whether they work.
+        // What is in use already can still break it, and then it goes back without waiting for the owner.
+        let is_open = view.changes.any({ c => c.app == t.app && c.waits != "" && c.action != .Delete })
         if at is .Some(i) {
-            if p.trials[i].since == 0 || p.trials[i].since > now || is_away { p.trials[i].since = now; p.trials[i].good_since = 0 }
+            if p.trials[i].since == 0 || p.trials[i].since > now || is_away || is_open && state.state != "not healthy" { p.trials[i].since = now; p.trials[i].good_since = 0 }
             if state.state == "not healthy" {
                 p.trials[i].good_since = 0
                 let is_late = now - p.trials[i].since >= pace.patience
@@ -385,7 +409,7 @@ priv fn look_at_apps(data: str, pace: Pace, targets: Vec<Version>, objects: Vec<
                     fall_back(data, t, "${if is_failed { "" } else { "after ${pace.patience / 60} minutes, " }}${state.why}", mut p)
                     again = true
                 }
-            } else if state.state != "not readable" && !paused {
+            } else if state.state != "not readable" && !paused && !is_open {
                 if p.trials[i].good_since == 0 { p.trials[i].good_since = now }
                 if now - p.trials[i].good_since >= pace.settle {
                     p.good = p.good.filter({ g => g.app != t.app })
@@ -397,7 +421,7 @@ priv fn look_at_apps(data: str, pace: Pace, targets: Vec<Version>, objects: Vec<
         for f in p.fallen {
             if f.app != t.app { continue }
             // An app that never worked can still start later.
-            if f.to == "" && state.state == "healthy" {
+            if f.to == "" && f.print == t.print && state.state == "healthy" {
                 p.good = p.good.filter({ g => g.app != t.app })
                 p.good.push(t.clone())
                 continue
@@ -433,7 +457,7 @@ priv fn fall_back(data: str, t: Version, why: str, mut p: Progress) needs { Log,
 priv fn look_again(data: str, pace: Pace, mut p: Progress, mut m: Memory) -> bool needs { Cluster, Hub, Log, std.sys.Process, std.sys.Fs, std.sys.Clock } {
     let view = Hub.view()
     let targets = view.apps.map({ a => Version { app: a.app.clone(), commit: a.commit.clone(), print: (p.trials.filter({ t => t.app == a.app }).get_cloned(0) ?? Trial { app: "", commit: "", print: "", since: 0 }).print } }).filter({ t => t.print != "" })
-    let part = View { waiting: view.waiting.clone(), faults: view.faults.filter({ f => f.code != "APP_NOT_HEALTHY" }) }
+    let part = View { waiting: view.waiting.clone(), faults: view.faults.filter({ f => f.code != "APP_NOT_HEALTHY" }), changes: view.changes.clone() }
     let again = look_at_apps(data, pace, targets, [], mut p, mut m, mut part) catch { Unreachable { .. } => return true }
     save_progress(data, p, mut m) catch { std.sys.IoError { .. } => return true }
     again || p.trials.len() < targets.len()

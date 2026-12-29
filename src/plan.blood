@@ -45,6 +45,9 @@ pub struct Change {
     by: str = "",
     /// Whether people added fields that are not in the file. They are removed, too.
     has_extra: bool = false,
+    /// Stands for everything that this change does, also for what `differences` hides or cuts off. A
+    /// confirmation counts only as long as it is the same.
+    exact: str = "",
     /// What is lost for good, for the owner to read.
     loses: Vec<str> = [],
     /// Why the owner must confirm it, or empty.
@@ -106,10 +109,10 @@ priv fn comparable(value: std.json.Value) -> std.json.Value {
 }
 
 /// Only says which part of a secret object differs, never a value or the name of one.
-fn hide(all: Vec<Difference>) -> Vec<Difference> {
+fn hide(all: Vec<RawDifference>) -> Vec<Difference> {
     let parts: Vec<Difference> = []
     for d in all {
-        let part = Difference { at: until(until(d.at, "."), "["), before: "hidden", after: "hidden" }
+        let part = Difference { at: visible(until(until(d.at, "."), "[")), before: "hidden", after: "hidden" }
         if !parts.contains(part) { parts.push(part) }
     }
     parts
@@ -218,6 +221,7 @@ priv fn compare_one(o: Object, place: Option<Kind>, all: Vec<Object>, mut own: V
         if status != 200 { fail Unreachable { why: "The cluster does not show ${name_of(o.id)}: ${refusal_of(status, now, true)}" } }
         change.uid = text_in(now, ["metadata", "uid"])
         change.by = last_manager(now)
+        change.exact = print_of_all(raw_differences(comparable(now), .Null))
         change.action = .Take
         if own_index(own, o.id) is .Some(i) {
             change.is_secret = o.is_secret || own[i].is_secret
@@ -254,13 +258,15 @@ priv fn compare_one(o: Object, place: Option<Kind>, all: Vec<Object>, mut own: V
     if answer.status == 409 { fail Unreachable { why: "${name_of(o.id)} changed while it was compared" } }
     if is_broken(answer.status, after) { fail cannot_check(o, answer.status) }
     if answer.status != 200 { fail invalid(o, refusal_of(answer.status, after, change.is_secret)) }
-    let found = differences(comparable(now), comparable(after))
+    let found = raw_differences(comparable(now), comparable(after))
     let extra = extra_fields(after, o.version)
     if is_mine && found.is_empty() && extra.is_empty() && managed_fields(now) == managed_fields(after) { return .None }
     change.has_extra = !extra.is_empty()
-    for e in extra { if found.len() < MAX_DIFFERENCES { found.push(e.clone()) } }
+    for e in extra { found.push(RawDifference { at: e.at.clone(), before: e.before.clone(), after: .Null }) }
+    change.exact = print_of_all(found)
+    change.loses = losses_of_change(o.id, now, after)
     change.action = if is_mine { .Change } else { .Take }
-    change.differences = if change.is_secret { hide(found) } else { found }
+    change.differences = if change.is_secret { hide(found) } else { shown_part(found) }
     .Some(change)
 }
 

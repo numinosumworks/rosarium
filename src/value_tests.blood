@@ -11,8 +11,8 @@ test "values mean what they mean to kubectl" {
 test "rare numbers follow kubectl, and whole numbers are compared exactly" {
     assert json_of("a: y\nb: n\nc: -0644\nd: 1_000\ne: 0b11\nf: 0x1F\ng: 0o17\nh: 2026-12-29\ni: 18446744073709551615\nj: -a\nk: 0x")? == r#"1:{"a":true,"b":false,"c":-420,"d":1000,"e":3,"f":31,"g":15,"h":"2026-12-29","i":18446744073709551615,"j":"-a","k":"0x"}"#
     let all = (read_yaml("{a: 9007199254740993, b: 9007199254740992, c: 1000, d: 1e3}")?)[0].value.clone()
-    assert differences(value_in(all, ["a"]), value_in(all, ["b"])).len() == 1
-    assert differences(value_in(all, ["c"]), value_in(all, ["d"])).is_empty()
+    assert raw_differences(value_in(all, ["a"]), value_in(all, ["b"])).len() == 1
+    assert raw_differences(value_in(all, ["c"]), value_in(all, ["d"])).is_empty()
 }
 
 test "each object knows its first line" {
@@ -42,7 +42,7 @@ test "a small file cannot become a large one" {
 test "differences name their place" {
     let one = (read_yaml("spec: {replicas: 1, containers: [{name: web, image: a}, {name: side, image: b}], ports: [1, 2]}")?)[0].value.clone()
     let two = (read_yaml("spec: {replicas: 2, containers: [{name: side, image: b}, {name: web, image: c}], ports: [1], more: \"x\\e[31m\"}")?)[0].value.clone()
-    assert differences(one, one).is_empty()
-    let found = differences(one, two).map { d => "${d.at} ${d.before} ${d.after}" }
+    assert raw_differences(one, one).is_empty()
+    let found = shown_part(raw_differences(one, two)).map { d => "${d.at} ${d.before} ${d.after}" }
     assert found == ["spec.replicas 1 2", "spec.containers[web].image a c", "spec.containers web, side side, web", "spec.ports[1] 2 nothing", "spec.more nothing x?[31m"]
 }

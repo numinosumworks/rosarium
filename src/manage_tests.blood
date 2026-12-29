@@ -55,7 +55,7 @@ test "a confirmation counts for one exact change" {
         assert as_user(0, "confirm", "{\"number\":1}", preview.confirm)?.code == "PREVIEW_OUTDATED" && wishes()?.approvals.is_empty()
         Hub.set_view(View { waiting: [waiting(1, HASH)] })
         assert as_user(0, "confirm", "{\"number\":1}", preview.confirm)?.changed
-        assert wishes()?.approvals == [Approval { commit: COMMIT, hash: HASH, prints: ["print"] }]
+        assert wishes()?.approvals == [Approval { commit: COMMIT, hash: HASH, prints: ["print"], turn: 1 }]
         assert as_user(0, "confirm", "{\"number\":2}", "")?.code == "NOT_FOUND"
     }
 }

@@ -189,15 +189,31 @@ pub struct Difference { at: str, before: str, after: str }
 const MAX_DIFFERENCES: u64 = 40
 const MAX_SHOWN: u64 = 160
 
+/// One place that differs, complete. Only decisions use it. People see what `shown_part` makes of it.
+pub struct RawDifference { at: str, before: std.json.Value, after: std.json.Value }
+
 /// What differs between two values. Lists of things with a name are compared by it.
-fn differences(before: std.json.Value, after: std.json.Value) -> Vec<Difference> {
-    let found: Vec<Difference> = []
+fn raw_differences(before: std.json.Value, after: std.json.Value) -> Vec<RawDifference> {
+    let found: Vec<RawDifference> = []
     compare(before, after, "", mut found)
     found
 }
 
-priv fn compare(before: std.json.Value, after: std.json.Value, at: str, mut found: Vec<Difference>) {
-    if found.len() >= MAX_DIFFERENCES { return }
+/// The first differences, with long values cut off.
+fn shown_part(all: Vec<RawDifference>) -> Vec<Difference> {
+    let part: Vec<Difference> = []
+    for d in all { if part.len() < MAX_DIFFERENCES { part.push(Difference { at: visible(d.at), before: shown(d.before), after: shown(d.after) }) } }
+    part
+}
+
+/// Stands for exactly these differences, also for what `shown_part` leaves out.
+fn print_of_all(all: Vec<RawDifference>) -> str {
+    let text = std.bytes.Bytes.new()
+    for d in all { text.push_str("${std.json.encode(d.at)} ${d.before.encode()} ${d.after.encode()}\n") }
+    sha256_hex(text)
+}
+
+priv fn compare(before: std.json.Value, after: std.json.Value, at: str, mut found: Vec<RawDifference>) {
     if before.is_object() && after.is_object() {
         let names = names_in(before)
         for n in names_in(after) { if !names.contains(n) { names.push(n.clone()) } }
@@ -212,7 +228,7 @@ priv fn compare(before: std.json.Value, after: std.json.Value, at: str, mut foun
             for n in names { compare(named(before, n), named(after, n), "$at[$n]", mut found) }
             // Containers start in their order, and a variable can use only the ones before it.
             let (old, new) = (order_of(before, after), order_of(after, before))
-            if old != new && found.len() < MAX_DIFFERENCES { found.push(Difference { at: visible(at), before: visible(shorten(old, MAX_SHOWN)), after: visible(shorten(new, MAX_SHOWN)) }) }
+            if old != new { found.push(RawDifference { at: at.clone(), before: text_value(old), after: text_value(new) }) }
             return
         }
         for i in 0..std.num.max(before.len(), after.len()) {
@@ -221,7 +237,7 @@ priv fn compare(before: std.json.Value, after: std.json.Value, at: str, mut foun
         return
     }
     if before == after || before.is_number() && after.is_number() && !(is_whole(before) && is_whole(after)) && before.as_f64() == after.as_f64() { return }
-    found.push(Difference { at: visible(at), before: shown(before), after: shown(after) })
+    found.push(RawDifference { at: at.clone(), before: before.clone(), after: after.clone() })
 }
 
 /// Whole numbers are exact, and as a number with a fraction the large ones are not.

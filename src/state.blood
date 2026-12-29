@@ -47,12 +47,14 @@ pub struct Progress {
     next_number: u64 = 1,
     /// Deletes that waited once.
     waited: Vec<Id> = [],
+    /// What the owner confirmed and what is done, each with its turn. It does not count again.
+    used: Vec<str> = [],
     tries: u64 = 0,
 }
 
 /// What the owner confirmed: exact changes in one commit.
 @derive(std.Eq, std.Json)
-pub struct Approval { commit: str, hash: str, prints: Vec<str> }
+pub struct Approval { commit: str, hash: str, prints: Vec<str>, turn: u64 = 0 }
 
 /// What tools and the owner asked for. Only they write it.
 @derive(std.Eq, std.Json)
@@ -63,6 +65,9 @@ pub struct Wishes {
     approvals: Vec<Approval> = [],
     /// A commit that is allowed to replace the history.
     accepted: str = "",
+    accepted_turn: u64 = 0,
+    /// Counts what the owner confirmed, so that the same thing can be confirmed once more later.
+    turns: u64 = 0,
     /// Counts `continue`, after which failed apps are tried again.
     tries: u64 = 0,
 }

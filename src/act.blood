@@ -80,10 +80,11 @@ fn plan_confirm(data: str, number: u64) -> Plan needs { Hub, std.sys.Fs } fails 
         if x.number != number { continue }
         let lines = x.does.clone()
         for l in x.loses { lines.push("LOST FOR GOOD: $l") }
+        w.turns += 1
         // The history has no changes of its own. They are looked at after it is accepted.
-        if x.prints.is_empty() { w.accepted = x.commit.clone() } else {
+        if x.prints.is_empty() { w.accepted = x.commit.clone(); w.accepted_turn = w.turns } else {
             w.approvals = w.approvals.filter({ a => a.commit == x.commit && a.hash != x.hash })
-            w.approvals.push(Approval { commit: x.commit.clone(), hash: x.hash.clone(), prints: x.prints.clone() })
+            w.approvals.push(Approval { commit: x.commit.clone(), hash: x.hash.clone(), prints: x.prints.clone(), turn: w.turns })
         }
         return Plan { effects: Effects { action: CONFIRM_WAITING, target: "number $number, ${x.hash[..16]}", lines }, writes: [wish(data, w)] }
     }
@@ -175,7 +176,11 @@ fn plan_recovery(data: str, a: RecoveryArgs) -> Plan needs { std.sys.Fs, std.sys
         }
         return Plan { effects: Effects { action: RECOVERY, target: "secrets", lines: ["This server can open every secret that was encrypted for this recovery key", "New secrets are encrypted for this server and for the same recovery key"] }, writes, next }
     }
-    if (try std.sys.Fs.exists("$data/$RECOVERY_FILE")) != .Ok(false) && !a.replace { fail Refused { code: "RECOVERY_KEY_EXISTS", cause: "There is a recovery key already. Another one does not open the secrets that are in the repository now", next: [owner_step("sudo rosarium recovery-key --replace, and then encrypt every secret again")] } }
+    if (try std.sys.Fs.exists("$data/$RECOVERY_FILE")) != .Ok(false) && !a.replace {
+        // Another key would not open the old secrets either.
+        if (try public_keys(data)).is_err() { fail Refused { code: "RECOVERY_KEY_EXISTS", cause: "There is a recovery key already, but this server cannot open secrets now", next: [owner_step("sudo rosarium recovery-key --restore")] } }
+        fail Refused { code: "RECOVERY_KEY_EXISTS", cause: "There is a recovery key already. Another one does not open the secrets that are in the repository now", next: [owner_step("sudo rosarium recovery-key --replace, and then encrypt every secret again")] }
+    }
     let writes = save_recovery(data, a.public) catch {
         Closed { code, why } => fail bad_key(code, why)
         std.os.Errno { .. } => fail not_safe()
@@ -196,6 +201,12 @@ fn is_secret_key(text: str) -> bool {
     true
 }
 
+/// What the cluster takes as the name of a Secret: small letters, digits, dashes and dots.
+fn is_object_name(text: str) -> bool {
+    if text.len() > 253 { return false }
+    text.split(".").all({ part => is_label(part) })
+}
+
 /// A Secret for the cluster, with these values. Nothing in the names can end a line.
 fn secret_text(name: str, space: str, keys: Vec<str>, values: Vec<str>) -> str {
     let data: Vec<str> = []
@@ -205,7 +216,7 @@ fn secret_text(name: str, space: str, keys: Vec<str>, values: Vec<str>) -> str {
 
 fn check_secret(a: SecretArgs) -> Option<str> {
     if !is_label(a.app) { return .Some("app must be the name of a folder in apps, in small letters") }
-    if !is_plain_name(a.name) { return .Some("name must be a name for an object, in small letters") }
+    if !is_object_name(a.name) { return .Some("name must be a name for an object, in small letters") }
     if !is_label(a.space) { return .Some("namespace must be the name of a namespace") }
     if a.keys.is_empty() || a.keys.len() > MAX_KEYS || a.keys.any({ k => !is_secret_key(k) }) { return .Some("keys must have 1 to $MAX_KEYS names, such as password") }
     for i in 0..a.keys.len() { if a.keys.slice(0, i).contains(a.keys[i]) { return .Some("a name in keys is there twice") } }

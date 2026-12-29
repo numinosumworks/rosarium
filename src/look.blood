@@ -230,7 +230,7 @@ fn doctor_answer(place: Place) -> str needs { Hub, Log, std.sys.Fs, std.sys.Cloc
     let view = Hub.view()
     let faults = all_faults(place.data, view)
     for n in view.notes { faults.push(n.clone()) }
-    if (try public_keys(place.data)) is .Err(c) { faults.push(Fault { code: c.code.clone(), cause: "No secret can be encrypted: ${c.why}", about: "secrets", next: [owner_step("sudo rosarium recovery-key")] }) }
+    if (try public_keys(place.data)) is .Err(c) { faults.push(Fault { code: c.code.clone(), cause: "No secret can be encrypted: ${c.why}", about: "secrets", next: [owner_step(if std.sys.Fs.exists("${place.data}/$RECOVERY_FILE") ?? false { "sudo rosarium recovery-key --restore" } else { "sudo rosarium recovery-key" })] }) }
     if read_pause(place.data).is_some() { faults.push(Fault { code: "CHANGES_PAUSED", cause: PAUSED_CAUSE, about: "cluster", next: [ask_to_lift()] }) }
     for w in view.waiting { faults.push(Fault { code: "WAITING_FOR_OWNER", cause: "Number ${w.number} waits, because ${w.why}", about: "number ${w.number}", next: [read_step("explain ${w.number}")] }) }
     std.json.encode(HealthReport { v: 1, ok: true, healthy: faults.is_empty(), faults, repairs: plan_repair(place.data).effects.lines })
