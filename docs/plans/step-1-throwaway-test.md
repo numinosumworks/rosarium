@@ -11,10 +11,10 @@
 
 ## Tasks
 
-- [ ] `age`: official test files first, then the code
-- [ ] The program, and `proof/run.py` that makes the repository, the key and the account
-- [ ] The run on GitHub with k3s, x86-64 and arm64
-- [ ] `docs/proof.md`
+- [x] `age`: the code. The official test files come in step 5
+- [x] The program, and `proof/run.py` that makes the repository, the key and the account
+- [x] The run on GitHub with k3s, x86-64 and arm64
+- [x] `docs/proof.md`
 
 ## End check
 

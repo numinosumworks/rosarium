@@ -9,9 +9,9 @@ Read [the assignment](first-version.md) first, then continue from "Next".
 
 | Step | What | State |
 |---|---|---|
-| 0 | Set up | busy |
-| 1 | Throwaway test, results in `docs/proof.md` | open |
-| 2 | Compare and apply | open |
+| 0 | Set up | done |
+| 1 | Throwaway test, results in [`docs/proof.md`](../proof.md) | done, passed on both processors |
+| 2 | Compare and apply | busy |
 | 3 | Following Git | open |
 | 4 | What waits for the owner | open |
 | 5 | Secrets | open |
@@ -47,6 +47,7 @@ The list from [the design](../design.md). A box is ticked only after the command
 | Choice | Why |
 |---|---|
 | The work follows the assignment from the open pull request #5, and this branch starts from its commit `41c9db4` | The file was not on `main` when the work started, but the owner's message named it and said that it holds the owner's decisions. **Pull request #5 is still the owner's to merge** |
+| X25519 keys, although `age` 1.4 calls them legacy | The assignment decided it, and Blood has no ML-KEM. **The owner should read [proposed decision 0006](../adr/0006-x25519-keys-for-now.md)** |
 
 ## Blocked
 
@@ -54,4 +55,4 @@ Nothing.
 
 ## Next
 
-Finish step 0, then the throwaway test.
+Step 2, see `step-2-compare-and-apply.md` when it exists.
