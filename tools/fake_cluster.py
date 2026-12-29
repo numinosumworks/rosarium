@@ -7,6 +7,7 @@ import copy
 import http.server
 import json
 import os
+import socket
 import ssl
 import subprocess
 import threading
@@ -132,6 +133,14 @@ class Cluster:
     def get(self, path):
         with self.lock:
             return copy.deepcopy(self.objects.get(path))
+
+    def all(self):
+        with self.lock:
+            return copy.deepcopy(self.objects)
+
+    def written(self):
+        """Changes when Rosarium writes anything."""
+        return len(self.changed)
 
     def access(self):
         with open(os.path.join(self.folder, "api-ca.pem")) as file:
@@ -362,6 +371,8 @@ class Cluster:
         self.server.server_close()
         for one in list(self.sockets):
             try:
+                # Closing alone does not end a connection that another thread still reads.
+                socket.socket.shutdown(one, socket.SHUT_RDWR)
                 one.close()
             except OSError:
                 pass

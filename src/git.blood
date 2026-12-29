@@ -190,6 +190,6 @@ fn revert_command(data: str, to: str, from: str) -> str needs { std.sys.Process 
 
 /// The first line of the message of a commit. Anybody can write anything there.
 fn subject_of(data: str, commit: str) -> str needs { std.sys.Process } {
-    let text = try { std.text.from_utf8_lossy(git(data, [], ["log", "-1", "--no-show-signature", "--format=%s", commit.clone()], LOOK_NS)?) } catch { GitFailed { .. } => "" }
-    visible(shorten(text.trim().clone(), 100))
+    let text = try git(data, [], ["log", "-1", "--no-show-signature", "--format=%s", commit.clone()], LOOK_NS)
+    match text { .Ok(bytes) => visible(shorten(std.text.from_utf8_lossy(bytes).trim().clone(), 100)), .Err(_) => "(unknown)" }
 }

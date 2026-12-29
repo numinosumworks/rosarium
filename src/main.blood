@@ -8,13 +8,18 @@ pub fn version_json() -> str {
 }
 
 /// Runs the command given on the command line. Exit status 2 means that it was refused.
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
-    let (status, text) = run_main(std.os.args())
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let (status, text): (u8, str) = if args.len() > 0 && args[0] == "serve" {
+        provide { std.tasks.PoolTasks } { run_serve(args.view_of()[1..], false) }
+    } else { run_main(args) }
     std.sys.Stdio.write_out("$text\n")?
     status
 }
 
 fn run_main(args: Vec<str>) -> (u8, str) {
     if args.len() == 1 && args[0] == "version" { return (0, version_json()) }
-    (2, failure("WRONG_USE", "Use: rosarium COMMAND, such as version", Step { action: "version", needs: "read" }))
+    wrong_use()
 }
+
+fn wrong_use() -> (u8, str) { (2, failure("WRONG_USE", "Use: rosarium COMMAND, such as version, or rosarium serve [--data DIR]", Step { action: "version", needs: "read" })) }

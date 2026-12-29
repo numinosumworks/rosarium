@@ -1,0 +1,38 @@
+name: follow
+
+on:
+  pull_request:
+    paths: [src/**, tools/follow-test.py, tools/fake_cluster.py, tools/real_cluster.py, .github/workflows/follow.yml, package.lock]
+
+permissions:
+  contents: read
+
+jobs:
+  follow:
+    name: follow (${{ matrix.arch }}, ${{ matrix.cluster }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, arm64]
+        cluster: [pretend, k3s]
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/blood
+      - uses: ./.github/actions/k3s
+        if: matrix.cluster == 'k3s'
+      - run: blood build rosarium.follow.main -o target/follow
+      - name: Follow a repository, and stop by force 100 times
+        if: matrix.cluster == 'pretend'
+        run: python3 tools/follow-test.py target/follow 100
+      - name: The same with a real k3s
+        if: matrix.cluster == 'k3s'
+        run: sudo python3 tools/follow-test.py target/follow 20 k3s

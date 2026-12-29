@@ -52,6 +52,8 @@ The list from [the design](../design.md). A box is ticked only after the command
 | Rule L8 is followed as it is in the owner's pull request #7 of the `.github` repository, commit `9f8e13a` | The owner said during the work that it is approved, but it was not on `main` yet. **Pull request #7 is still the owner's to merge** |
 | What happens to a field that a file names and another program changes, see [proposed decision 0007](../adr/0007-which-fields-are-rosariums.md) | The agreement and the design say different things about it |
 
+| `tools/__pycache__/fake_cluster.cpython-315.pyc` stays in the repository | I committed it by mistake. A safety hook on the Mac refused `git rm --cached` twice, so I stopped trying. **The owner can remove it.** It has no effect |
+
 ## The agreement between the works (L8)
 
 The owner added this on 29 December, after step 2 was built. Compared with the code of that moment:
