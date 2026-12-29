@@ -45,6 +45,10 @@ pub struct Change {
     by: str = "",
     /// Whether people added fields that are not in the file. They are removed, too.
     has_extra: bool = false,
+    /// What is lost for good, for the owner to read.
+    loses: Vec<str> = [],
+    /// Why the owner must confirm it, or empty.
+    waits: str = "",
 }
 
 /// What a comparison found. `own` is the list of own objects, after what is gone was removed.
@@ -138,7 +142,8 @@ priv fn body_of(o: Object, name: str, space: str, uid: str) -> str {
 
 /// Asks the cluster what would change. Nothing changes, and one file that the cluster does not
 /// accept stops everything.
-fn compare_all(given: Vec<Object>, before: Vec<Owned>) -> Compared needs { Cluster } fails { Unreachable, Invalid } {
+/// Objects of the apps in `closed` are left as they are, because their files cannot be read.
+fn compare_all(given: Vec<Object>, before: Vec<Owned>, closed: Vec<str>) -> Compared needs { Cluster } fails { Unreachable, Invalid } {
     let kinds = Kinds {}
     let future = future_kinds(given)
     let own: Vec<Owned> = before.clone()
@@ -150,7 +155,7 @@ fn compare_all(given: Vec<Object>, before: Vec<Owned>) -> Compared needs { Clust
     let gone: Vec<Change> = []
     let kept: Vec<Owned> = []
     for o in own {
-        if objects.any({ x => x.id == o.id }) { kept.push(o.clone()); continue }
+        if closed.contains(o.app) || objects.any({ x => x.id == o.id }) { kept.push(o.clone()); continue }
         let .Some(kind) = kinds.find_any(o.id.group, o.version, o.id.kind)? else { continue }
         let (status, value) = ask_json(path_of(kind, o.id.space, o.id.name))?
         if status == 404 { continue }

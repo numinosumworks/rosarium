@@ -1,0 +1,27 @@
+namespace rosarium
+
+priv fn health(kind: str, text: str) -> str fails { std.json.Bad } {
+    let group: str = if kind == "Job" { "batch" } else if kind == "Pod" || kind == "PersistentVolumeClaim" { "" } else { "apps" }
+    match health_of(Id { group, kind: kind.clone(), space: "web", name: "a" }, std.json.Value.parse(text)?) { .Good => "good", .Starting { why } => "starting: $why", .Failed { why } => "failed: $why" }
+}
+
+test "a new version counts only when every copy of it is ready" {
+    assert health("Deployment", r#"{"metadata":{"generation":2},"spec":{"replicas":2},"status":{"observedGeneration":2,"replicas":2,"updatedReplicas":2,"availableReplicas":2}}"#)? == "good"
+    // The cluster still talks about the version before.
+    assert health("Deployment", r#"{"metadata":{"generation":2},"spec":{"replicas":2},"status":{"observedGeneration":1,"replicas":2,"updatedReplicas":2,"availableReplicas":2}}"#)?.starts_with("starting")
+    // The old version still runs, and the new one never starts.
+    assert health("Deployment", r#"{"metadata":{"generation":2},"spec":{"replicas":1},"status":{"observedGeneration":2,"replicas":2,"updatedReplicas":1,"availableReplicas":1}}"#)?.contains("older version")
+    assert health("Deployment", r#"{"metadata":{"generation":1},"spec":{}}"#)?.starts_with("starting")
+    assert health("Deployment", r#"{"metadata":{"generation":1},"spec":{"replicas":0},"status":{"observedGeneration":1}}"#)? == "good"
+    assert health("StatefulSet", r#"{"metadata":{"generation":1},"spec":{"replicas":1},"status":{"observedGeneration":1,"updatedReplicas":0,"availableReplicas":1}}"#)?.contains("older")
+    assert health("DaemonSet", r#"{"metadata":{"generation":1},"status":{"observedGeneration":1,"desiredNumberScheduled":1,"updatedNumberScheduled":1,"numberAvailable":0}}"#)?.contains("0 of 1")
+    assert health("Deployment", "null")?.contains("not in the cluster")
+}
+
+test "a job must finish, and a claim may wait" {
+    assert health("Job", r#"{"status":{"conditions":[{"type":"Complete","status":"True"}]}}"#)? == "good"
+    assert health("Job", r#"{"status":{"conditions":[{"type":"Failed","status":"True"}]}}"#)?.starts_with("failed")
+    assert health("Job", r#"{"status":{"active":1}}"#)?.starts_with("starting")
+    assert health("PersistentVolumeClaim", r#"{"status":{"phase":"Pending"}}"#)? == "good"
+    assert health("PersistentVolumeClaim", r#"{"status":{"phase":"Lost"}}"#)?.starts_with("failed")
+}

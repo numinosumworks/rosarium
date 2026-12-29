@@ -1,0 +1,156 @@
+namespace rosarium
+
+// Every decision about what waits for the owner is made here, from what the cluster has now.
+
+/// More deletes than this in one go wait.
+const MAX_DELETES: u64 = 5
+
+const WAITS_DATA: str = "data"
+const WAITS_MANY: str = "many"
+const WAITS_OTHER: str = "other"
+
+/// Says for every change whether it waits, and what is lost. `waited` names deletes that waited
+/// before. They wait until they are confirmed, also when others are gone from the list.
+fn judge(mut changes: Vec<Change>, objects: Vec<Object>, waited: Vec<Id>, mut kinds: Kinds) needs { Cluster } fails { Unreachable } {
+    let deletes = changes.filter({ c => c.action == .Delete }).len()
+    // A claim that belongs to something is deleted together with it.
+    let claims: Vec<Claim> = if deletes > 0 { owned_claims(mut kinds)? } else { [] }
+    for i in 0..changes.len() {
+        let c = changes[i].clone()
+        if c.action == .Take {
+            changes[i].waits = WAITS_OTHER
+        } else if c.action == .Change {
+            let loses = losses_of_change(c, objects)
+            if !loses.is_empty() { changes[i].waits = WAITS_DATA }
+            changes[i].loses = loses
+        } else if c.action == .Delete {
+            let loses = losses_of_delete(c, claims, mut kinds)?
+            changes[i].waits = if !loses.is_empty() { WAITS_DATA } else if deletes > MAX_DELETES || objects.is_empty() || waited.contains(c.id) { WAITS_MANY } else { "" }
+            changes[i].loses = loses
+        }
+    }
+}
+
+priv fn losses_of_change(c: Change, objects: Vec<Object>) -> Vec<str> {
+    let loses: Vec<str> = []
+    if c.id.group == "apps" && c.id.kind == "StatefulSet" {
+        let is_smaller = false
+        let policy: str = if object_with(objects, c.id) is .Some(o) { text_in(o.value, ["spec", "persistentVolumeClaimRetentionPolicy", "whenScaled"]) } else { "" }
+        for d in c.differences {
+            if d.at == "spec.replicas" && (std.num.parse_u64(d.after) ?? 0) < (std.num.parse_u64(d.before) ?? 0) { is_smaller = true }
+            if d.at == "spec.persistentVolumeClaimRetentionPolicy.whenScaled" && d.before == "Delete" { policy = "Delete" }
+        }
+        if is_smaller && policy == "Delete" { loses.push("the volumes of the copies of ${name_of(c.id)} that go away, with all their data") }
+    }
+    if c.id.group == "" && c.id.kind == "PersistentVolume" && c.differences.any({ d => d.at == "spec.persistentVolumeReclaimPolicy" && d.after != "Retain" }) {
+        loses.push("the data of ${name_of(c.id)}, as soon as nothing uses it")
+    }
+    loses
+}
+
+priv fn losses_of_delete(c: Change, claims: Vec<Claim>, mut kinds: Kinds) -> Vec<str> needs { Cluster } fails { Unreachable } {
+    let loses: Vec<str> = []
+    match (c.id.group, c.id.kind) {
+        ("", "Namespace") => {
+            loses.push("${name_of(c.id)}, with everything in it")
+            for one in content_of(c.id.name, mut kinds)? { loses.push(one.clone()) }
+        }
+        ("apiextensions.k8s.io", "CustomResourceDefinition") => loses.push("${name_of(c.id)}, with every object of this type in the whole cluster"),
+        ("", "PersistentVolumeClaim") | ("", "PersistentVolume") => loses.push("${name_of(c.id)}, with all its data"),
+        ("apps", "StatefulSet") => {
+            let .Some(kind) = kinds.find(c.id.group, c.version, c.id.kind)? else { return loses }
+            let (_, now) = ask_json(path_of(kind, c.id.space, c.id.name))?
+            if text_in(now, ["spec", "persistentVolumeClaimRetentionPolicy", "whenDeleted"]) == "Delete" { loses.push("the volumes of ${name_of(c.id)}, with all their data") }
+        }
+        _ => {}
+    }
+    for one in claims { if one.owners.contains(c.uid) { loses.push("${one.name}, which belongs to ${name_of(c.id)}, with all its data") } }
+    loses
+}
+
+/// A claim, and the numbers of everything it belongs to, directly or through others.
+struct Claim { name: str, owners: Vec<str> }
+
+priv fn owned_claims(mut kinds: Kinds) -> Vec<Claim> needs { Cluster } fails { Unreachable } {
+    let (status, found) = ask_json("/api/v1/persistentvolumeclaims")?
+    if status != 200 { fail Unreachable { why: "The cluster does not show which volumes are in use, with status $status" } }
+    let claims: Vec<Claim> = []
+    for one in list_in(found, ["items"]) {
+        let owners: Vec<str> = []
+        let space = text_in(one, ["metadata", "namespace"])
+        add_owners(one, space, mut owners, mut kinds, 0)?
+        if !owners.is_empty() { claims.push(Claim { name: "PersistentVolumeClaim $space/${text_in(one, ["metadata", "name"])}", owners }) }
+    }
+    claims
+}
+
+priv fn add_owners(one: std.json.Value, space: str, mut owners: Vec<str>, mut kinds: Kinds, depth: u64) needs { Cluster } fails { Unreachable } {
+    if depth > 6 { return }
+    for ref in list_in(one, ["metadata", "ownerReferences"]) {
+        let uid = text_in(ref, ["uid"])
+        if uid == "" || owners.contains(uid) { continue }
+        owners.push(uid)
+        let parts = text_in(ref, ["apiVersion"]).split("/")
+        let (group, version): (str, str) = if parts.len() == 2 { (parts[0].clone(), parts[1].clone()) } else { ("", parts[0].clone()) }
+        let name = text_in(ref, ["name"])
+        if !is_plain_name(version) || group != "" && !is_plain_name(group) || !is_plain_name(name) { continue }
+        let .Some(kind) = kinds.find(group, version, text_in(ref, ["kind"]))? else { continue }
+        let (status, owner) = ask_json(path_of(kind, space, name))?
+        if status == 200 { add_owners(owner, space, mut owners, mut kinds, depth + 1)? }
+    }
+}
+
+/// Kinds that the cluster makes again by itself, or that only say what happens.
+priv fn is_made_by_cluster(kind: str, name: str) -> bool {
+    match kind {
+        "Event" | "Endpoints" | "EndpointSlice" | "Lease" | "ReplicaSet" | "ControllerRevision" | "PodMetrics" => true,
+        "ConfigMap" => name == "kube-root-ca.crt",
+        "ServiceAccount" => name == "default",
+        _ => false,
+    }
+}
+
+const MAX_CONTENT: u64 = 100
+
+/// What is in a namespace, whoever made it. Volumes come first.
+priv fn content_of(space: str, mut kinds: Kinds) -> Vec<str> needs { Cluster } fails { Unreachable } {
+    let bases: Vec<str> = ["/api/v1"]
+    let (status, groups) = ask_json("/apis")?
+    if status != 200 { fail Unreachable { why: "The cluster does not say what it knows, with status $status" } }
+    for g in list_in(groups, ["groups"]) {
+        let full = text_in(g, ["preferredVersion", "groupVersion"])
+        let name = text_in(g, ["name"])
+        let version = text_in(g, ["preferredVersion", "version"])
+        if is_plain_name(name) && is_plain_name(version) && (full == "" || full == "$name/$version") { bases.push("/apis/$name/$version") }
+    }
+    let volumes: Vec<str> = []
+    let others: Vec<str> = []
+    let hidden: Vec<str> = []
+    for base in bases {
+        let (_, known) = ask_json(base)?
+        for r in list_in(known, ["resources"]) {
+            let plural = text_in(r, ["name"])
+            let kind = text_in(r, ["kind"])
+            if !is_plain_name(plural) || value_in(r, ["namespaced"]).as_bool() != .Some(true) || is_made_by_cluster(kind, "") || !list_in(r, ["verbs"]).any({ v => text_in(v, []) == "list" }) { continue }
+            let (got, found) = ask_json("$base/namespaces/$space/$plural")?
+            if got != 200 { hidden.push(visible(kind)); continue }
+            for one in list_in(found, ["items"]) {
+                let name = text_in(one, ["metadata", "name"])
+                // What belongs to something else is gone with it, and is not worth a line.
+                if is_made_by_cluster(kind, name) || kind != "PersistentVolumeClaim" && !list_in(one, ["metadata", "ownerReferences"]).is_empty() { continue }
+                let line = visible("$kind $space/$name")
+                if kind == "PersistentVolumeClaim" { volumes.push("$line, with all its data") } else { others.push(line) }
+            }
+        }
+    }
+    others.sort()
+    volumes.sort()
+    for o in others { volumes.push(o.clone()) }
+    let total = volumes.len()
+    if total > MAX_CONTENT {
+        volumes = volumes.slice(0, MAX_CONTENT)
+        volumes.push("and ${total - MAX_CONTENT} more")
+    }
+    if !hidden.is_empty() { volumes.push("perhaps more, because the cluster does not show: ${std.text.join(hidden, ", ")}") }
+    volumes
+}
