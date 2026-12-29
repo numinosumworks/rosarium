@@ -59,6 +59,8 @@ pub layer Cluster.Live(access: Access): Cluster needs { http.Client } {
 
 fn ask_json(path: str) -> (u16, std.json.Value) needs { Cluster } fails { Unreachable } {
     let answer = Cluster.ask(Question { method: "GET", path: path.clone() })?
+    // For a group that it does not know, the cluster answers with plain text.
+    if answer.status == 404 { return (404, .Null) }
     (answer.status, json_answer(answer)?)
 }
 

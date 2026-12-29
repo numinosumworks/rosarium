@@ -179,7 +179,8 @@ class Cluster:
                 if path in self.objects:
                     return 200, self.objects[path]
                 found = self.list_at(path)
-                return (200, found) if found else (404, status(404, "not found"))
+                # For a group that it does not know, a real cluster answers with plain text.
+                return (200, found) if found else (404, status(404, "not found") if any(path.startswith(b + "/") for b in KINDS) else "404 page not found")
             if method == "PATCH":
                 return self.patch(path, query, json.loads(body))
             if method == "DELETE":
@@ -301,7 +302,7 @@ class Cluster:
                     code, value = found
                 else:
                     code, value = cluster.answer(self.command, path, query, body)
-                data = json.dumps(value).encode()
+                data = value.encode() if isinstance(value, str) else json.dumps(value).encode()
                 self.send_response(code)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(data)))

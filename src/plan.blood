@@ -288,16 +288,19 @@ fn object_with(objects: Vec<Object>, id: Id) -> Option<Object> {
     .None
 }
 
-/// Waits until the cluster accepts objects of a new type.
+/// Waits until the cluster accepts objects of a new type, half a minute at most.
 priv fn wait_for_type(path: str, mut kinds: Kinds) needs { Cluster, std.sys.Clock } fails { Unreachable } {
     for _ in 0..60 {
         let (_, now) = ask_json(path)?
-        for c in list_in(now, ["status", "conditions"]) {
-            if text_in(c, ["type"]) == "Established" && text_in(c, ["status"]) == "True" {
-                kinds = Kinds {}
-                return
+        let is_ready = list_in(now, ["status", "conditions"]).any({ c => text_in(c, ["type"]) == "Established" && text_in(c, ["status"]) == "True" })
+        if is_ready {
+            for v in list_in(now, ["spec", "versions"]) {
+                let base = "/apis/${text_in(now, ["spec", "group"])}/${text_in(v, ["name"])}"
+                if value_in(v, ["served"]).as_bool() == .Some(true) && ask_json(base)?.0 != 200 { is_ready = false }
             }
         }
+        if is_ready { break }
         std.sys.Clock.sleep(std.time.millis(500))
     }
+    kinds = Kinds {}
 }
