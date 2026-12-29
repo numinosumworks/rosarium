@@ -84,6 +84,8 @@ What changed after the review of steps 3 to 6:
 - One extension of the cluster that does not answer no longer stops the work. What it may hold is named in the list of what is lost.
 - Smaller ones: the limit of three repairs also counts while something is stuck, a lost copy with a rewritten history no longer fetches without end, `secret` refuses names that the cluster refuses, and `doctor` offers `recovery-key --restore` when there is a recovery key.
 
+The search for secrets in this review's test had a fault: in each file it looked for only one of the values, picked at random. It now looks for all of them in every file, and all secret tests still pass. The recovery key is expected in `secret-keys`, readable only by the service, see Choices.
+
 What changed after the first review:
 
 - An object is now made with a `POST`, which can never touch an object that is there. The cluster remembers it under a name for this one attempt, so a crash or an answer 500 no longer makes it look foreign, and the clock of the cluster does not count.

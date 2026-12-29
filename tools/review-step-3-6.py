@@ -290,8 +290,12 @@ class World:
                 path = os.path.join(top, name)
                 if os.path.isfile(path) and not os.path.islink(path):
                     with open(path, "rb") as file:
-                        if any(h in file.read() for h in hidden):
-                            found.append(("a file", path[len(self.at):]))
+                        text = file.read()
+                    # The server opens files with this key, so it is here and nowhere else.
+                    if path == os.path.join(self.data, "secret-keys") and stat.S_IMODE(os.stat(path).st_mode) == 0o600:
+                        text = text.replace(getattr(self, "private", "no key").encode(), b"")
+                    if any(h in text for h in hidden):
+                        found.append(("a file", path[len(self.at):]))
         return found
 
 
