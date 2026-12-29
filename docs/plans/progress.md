@@ -11,12 +11,12 @@ Read [the assignment](first-version.md) first, then continue from "Next".
 |---|---|---|
 | 0 | Set up | done |
 | 1 | Throwaway test, results in [`docs/proof.md`](../proof.md) | done, passed on both processors |
-| 2 | Compare and apply | built, a review of steps 1 and 2 is busy |
+| 2 | Compare and apply | done, reviewed once, faults repaired |
 | 3 | Following Git | built, not reviewed |
 | 4 | What waits for the owner | built, not reviewed |
 | 5 | Secrets | built, not reviewed |
-| 6 | Agent interface | busy |
-| 7 | Terminal interface | open |
+| 6 | Agent interface | built, not reviewed |
+| 7 | Terminal interface | built, not reviewed |
 | 8 | Install, upgrade, rollback, uninstall | open |
 | 9 | Skills, documents, a fresh agent and the full list | open |
 

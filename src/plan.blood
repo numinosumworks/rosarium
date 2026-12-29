@@ -297,7 +297,8 @@ pub struct NotDone { code: str, why: str }
 pub service OwnList { fn save(own: Vec<Owned>) fails { std.sys.IoError } }
 
 /// Does one change. `own` is saved before a new object is made, so a crash cannot make it look like somebody else's.
-fn apply_change(c: Change, objects: Vec<Object>, mut kinds: Kinds, mut own: Vec<Owned>) needs { Cluster, OwnList, std.sys.Clock } fails { Unreachable, NotDone, std.sys.IoError } {
+fn apply_change(wanted: Change, objects: Vec<Object>, mut kinds: Kinds, mut own: Vec<Owned>) needs { Cluster, OwnList, std.sys.Clock } fails { Unreachable, NotDone, std.sys.IoError } {
+    let c = wanted.clone()
     if c.action == .Wait { return }
     let .Some(kind) = kinds.find(c.id.group, c.version, c.id.kind)? else { fail NotDone { code: "FILE_INVALID", why: "${name_of(c.id)}: the cluster does not know this kind" } }
     let path = path_of(kind, c.id.space, c.id.name)
@@ -308,7 +309,6 @@ fn apply_change(c: Change, objects: Vec<Object>, mut kinds: Kinds, mut own: Vec<
         return
     }
     let .Some(o) = object_with(objects, c.id) else { return }
-    let c = c.clone()
     if c.action == .Make {
         let since = std.sys.Clock.wall().ns / 1_000_000_000
         let entry = Owned { id: c.id.clone(), version: c.version.clone(), app: c.app.clone(), since, is_secret: c.is_secret }

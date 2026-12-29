@@ -17,3 +17,5 @@ python3 tools/review-step-2.py target/compare
 blood build rosarium.follow.main -o target/follow
 blood build rosarium.agecheck.main -o target/agecheck
 python3 tools/agent-test.py target/rosarium target/agecheck
+tools/check-screen.sh
+python3 tools/screen-test.py target/rosarium

@@ -1,0 +1,129 @@
+namespace rosarium
+
+const NOW: u64 = 1_000_000_000_000
+const SECOND: u64 = 1_000_000_000
+
+priv fn key(code: u32) -> terminal.Event { terminal.Event.Key { code, mods: 0, kind: terminal.KEY_PRESS } }
+
+priv fn empty_status() -> StatusReport fails { std.json.Bad } {
+    std.json.decode<StatusReport>(STATUS)?
+}
+
+const STATUS: str = r#"{"v":1,"ok":true,"version":"0.1.0","running_seconds":5,"healthy":false,"repository":"r","branch":"main","newest_commit":"aaaaaaaaaaaaaaaa","running_commit":"aaaaaaaaaaaaaaaa","held":false,"branch_read":"now","cluster_compared":"now","cluster":"connected","apps_healthy":1,"apps":2,"waiting":[],"changes_left":10,"change_limit":10,"faults":[],"secret_keys":[]}"#
+
+priv fn told(mut s: Screen, tool: str, answer: str, number: u64, code: u8, now: u64) { let _ = screen_news(mut s, News.Answer { told: Told { number, tool: tool.clone(), code, answer: answer.clone() } }, now) }
+
+priv fn apps_named(names: Vec<str>) -> AppList { AppList { v: 1, ok: true, apps: names.map({ n => AppState { app: n.clone(), state: "healthy", commit: "x", why: "", objects: 1 } }) } }
+
+/// A screen that has a status and three apps.
+priv fn filled() -> Screen fails { std.json.Bad } {
+    let s = Screen { socket: DEFAULT_SOCKET.clone() }
+    let _ = refresh(mut s)
+    told(mut s, "status", std.json.encode(empty_status()?), 1, 0, NOW)
+    told(mut s, "apps", std.json.encode(apps_named(["a", "b", "c"])), 2, 0, NOW)
+    s
+}
+
+priv fn text_of(mut s: Screen) -> str { std.text.join(screen_lines(mut s), "\n") }
+
+const PREVIEW: str = r#"{"v":1,"ok":true,"changed":false,"confirm":"0123456789abcdef","effects":{"action":"hold","target":"x","lines":["holds at commit x"]},"warnings":[]}"#
+
+test "the apps are shown, and the chosen one stays chosen by its name" {
+    let s = filled()?
+    assert text_of(mut s).contains("> a: healthy")
+    let _ = screen_key(mut s, key(terminal.KEY_DOWN), NOW)
+    assert text_of(mut s).contains("> b: healthy")
+    told(mut s, "apps", std.json.encode(apps_named(["0", "b"])), 3, 0, NOW)
+    assert text_of(mut s).contains("> b: healthy")
+}
+
+test "a change needs its preview, a quiet second, and y, and is sent once" {
+    let s = filled()?
+    let asked = screen_key(mut s, key('h'), NOW).asks
+    assert asked.len() == 1 && asked[0].call.tool == "hold" && asked[0].call.confirm == ""
+    // y before the preview does nothing.
+    assert screen_key(mut s, key('y'), NOW + 5 * SECOND).asks.is_empty()
+    told(mut s, "hold", PREVIEW, asked[0].number, 0, NOW + 10 * SECOND)
+    // Not drawn yet, so nobody can have read it.
+    assert screen_key(mut s, key('y'), NOW + 20 * SECOND).asks.is_empty()
+    assert text_of(mut s).contains("holds at commit x")
+    assert screen_key(mut s, key('y'), NOW + 20 * SECOND + 1).asks.is_empty()
+    let sent = screen_key(mut s, key('y'), NOW + 30 * SECOND).asks
+    assert sent.len() == 1 && sent[0].call.confirm == "0123456789abcdef"
+    assert screen_key(mut s, key('y'), NOW + 40 * SECOND).asks.is_empty()
+    assert screen_end(s).1.contains("RESULT_NOT_KNOWN")
+}
+
+test "a long preview is read to its last line first" {
+    let s = filled()?
+    let asked = screen_key(mut s, key('c'), NOW).asks
+    let lines: Vec<str> = []
+    for i in 0..60 { lines.push("does thing $i") }
+    told(mut s, "continue", std.json.encode(ChangeAnswer { v: 1, ok: true, changed: false, confirm: "0123456789abcdef", effects: .Some(Effects { action: "continue", target: "all", lines }), warnings: [], next: [] }), asked[0].number, 0, NOW)
+    assert !text_of(mut s).contains("does thing 59")
+    assert screen_key(mut s, key('y'), NOW + 10 * SECOND).asks.is_empty()
+    let _ = screen_key(mut s, key(terminal.KEY_END), NOW + 20 * SECOND)
+    assert text_of(mut s).contains("does thing 59")
+    assert screen_key(mut s, key('y'), NOW + 30 * SECOND).asks.len() == 1
+}
+
+test "the emergency stop asks for y, and the owner's commands are only shown" {
+    let s = filled()?
+    assert screen_key(mut s, key('p'), NOW).asks.is_empty()
+    assert text_of(mut s).contains("sudo rosarium resume")
+    let sent = screen_key(mut s, key('y'), NOW + 5 * SECOND).asks
+    assert sent.len() == 1 && sent[0].call.tool == PAUSE
+    // No key ever asks for something that only the owner may do.
+    let all = filled()?
+    let allowed: Vec<str> = ["status", "apps", "diff", "explain", "hold", "continue", PAUSE]
+    for i in 1..200 {
+        for q in screen_key(mut all, key(i.to_u32()), NOW + i * 10 * SECOND).asks { assert allowed.contains(q.call.tool) }
+        let _ = text_of(mut all)
+    }
+}
+
+test "what waits is shown with the command of the owner" {
+    let s = filled()?
+    let r = empty_status()?
+    r.waiting = [WaitingReport { number: 7, why: "the app a would lose stored data", commit: "x", does: ["deletes PersistentVolumeClaim web/photos"], more: 0, loses: ["PersistentVolumeClaim web/photos, with all its data"], next: [] }]
+    told(mut s, "status", std.json.encode(r), 3, 0, NOW)
+    let _ = screen_key(mut s, key('3'), NOW)
+    let text = text_of(mut s)
+    assert text.contains("sudo rosarium confirm 7") && text.contains("LOST FOR GOOD")
+}
+
+test "an old answer and a refusal change nothing by themselves" {
+    let s = filled()?
+    let first = screen_key(mut s, key('h'), NOW).asks
+    let second = screen_key(mut s, key('c'), NOW).asks
+    told(mut s, "hold", PREVIEW, first[0].number, 0, NOW)
+    assert s.preview.is_none()
+    told(mut s, "continue", failure("NOTHING_TO_DO", "Nothing is held", read_step("status")), second[0].number, 2, NOW)
+    assert text_of(mut s).contains("NOTHING_TO_DO: Nothing is held")
+}
+
+test "text from an app cannot control the terminal, and every line fits" {
+    let s = filled()?
+    let evil = "x\u{1b}[2J\u{7}\r\n\u{202e}y\u{9b}31m"
+    told(mut s, "apps", std.json.encode(AppList { v: 1, ok: true, apps: [AppState { app: evil.clone(), state: evil.clone(), commit: "x", why: evil, objects: 1 }] }), 9, 0, NOW)
+    for l in screen_lines(mut s) {
+        assert l.len() <= 80
+        for b in std.bytes.of_str(l) { assert b >= ' ' && b <= '~' }
+    }
+    assert screen_lines(mut s).len() == 24
+    let sizes: Vec<(u64, u64)> = [(1, 1), (59, 24), (80, 11)]
+    for size in sizes {
+        s.width = size.0
+        s.height = size.1
+        assert screen_lines(mut s).len() == 1
+    }
+}
+
+test "a server that does not answer is named" {
+    let s = Screen { socket: DEFAULT_SOCKET.clone() }
+    let _ = refresh(mut s)
+    // A question that is open is not asked again.
+    assert refresh(mut s).is_empty()
+    told(mut s, "status", failure("SERVER_NOT_RUNNING", "Rosarium does not run", read_step("status")), 1, 2, NOW)
+    assert text_of(mut s).contains("NO ANSWER: SERVER_NOT_RUNNING")
+}

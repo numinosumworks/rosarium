@@ -190,6 +190,7 @@ try:
     eleven = {"status", "apps", "diff", "explain", "doctor", "report", "sync", "hold", "continue", "secret", "pause"}
     check("an agent has exactly eleven tools", names == eleven, names)
     check("an agent gets the rules", "Never run a command with sudo yourself" in agent.hello["result"]["instructions"])
+    until(lambda s: s["faults"])
     seen = agent.call("status")
     check("nothing is set up at first, and it says who can do it", seen["ok"] and not seen["healthy"] and any(s["needs"] == "owner" and s["action"].startswith("sudo rosarium") for f in seen["faults"] for s in f["next"]), seen)
 
