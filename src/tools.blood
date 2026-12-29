@@ -101,7 +101,7 @@ fn usage_of(name: str) -> Option<str> {
         "status" | "apps" | "sync" | "pause" => .Some("rosarium $name"),
         "diff" => .Some("rosarium diff [APP]"),
         "explain" => .Some("rosarium explain APP | COMMIT | NUMBER"),
-        "doctor" => .Some("rosarium doctor [--repair [--confirm VALUE]]"),
+        "doctor" => .Some("rosarium doctor [--repair [--confirm VALUE] | --check-files FOLDER]"),
         "report" => .Some("rosarium report [--with-names]"),
         "hold" => .Some("rosarium hold [COMMIT] [--confirm VALUE]"),
         "continue" => .Some("rosarium continue [--confirm VALUE]"),
@@ -128,6 +128,11 @@ fn run_command(name: str, args: [str]) -> (u8, str) needs { std.sys.Process, std
         if name == CONNECT { return run_connect(options)? }
         if name == RECOVERY { return run_recovery(options)? }
         if name == "secret" && options.rest.contains("--ask") { return run_secret(options)? }
+        if name == "doctor" && options.rest.len() == 2 && options.rest[0] == "--check-files" {
+            let found = check_files(options.rest[1])
+            let is_well = (std.json.decode<HealthReport>(found) catch { std.json.Bad { .. } => fail WrongUse {} }).healthy
+            return (if is_well { 0 } else { 1 }, if options.json { found } else { answer_text(name, found, options.socket) ?? found })
+        }
         let call = command_call(name, options.rest)?
         let (code, answer) = ask_tool(options.socket, call)
         if code != 0 { return (code, answer) }

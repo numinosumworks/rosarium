@@ -8,17 +8,17 @@ import urllib.request
 
 ADMIN = """apiVersion: v1
 kind: Namespace
-metadata: {name: rosarium-system}
+metadata: {name: kube-tests}
 ---
 apiVersion: v1
 kind: ServiceAccount
-metadata: {name: rosarium, namespace: rosarium-system}
+metadata: {name: tests, namespace: kube-tests}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
-metadata: {name: rosarium}
+metadata: {name: tests}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: cluster-admin}
-subjects: [{kind: ServiceAccount, name: rosarium, namespace: rosarium-system}]
+subjects: [{kind: ServiceAccount, name: tests, namespace: kube-tests}]
 """
 
 
@@ -34,7 +34,7 @@ class Cluster:
         kubectl("apply", "-f", "-", text=ADMIN)
         with open("/var/lib/rancher/k3s/server/tls/server-ca.crt") as file:
             self.ca = file.read()
-        self.token = kubectl("create", "token", "rosarium", "--namespace=rosarium-system", "--duration=5h")
+        self.token = kubectl("create", "token", "tests", "--namespace=kube-tests", "--duration=5h")
 
     def access(self):
         return {"server": "https://127.0.0.1:6443", "ca": self.ca, "token": self.token}

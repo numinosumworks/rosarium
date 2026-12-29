@@ -1,0 +1,63 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: backup
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: copies
+  namespace: backup
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: files
+  namespace: backup
+data:
+  notes.txt: Something worth keeping
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: backup
+  namespace: backup
+spec:
+  schedule: "* * * * *"
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: restic
+              image: ghcr.io/restic/restic:0.18.0
+              command: [sh, -c, "restic cat config > /dev/null 2>&1 || restic init; restic backup /files"]
+              env:
+                - name: TZ
+                  value: UTC
+                - name: RESTIC_REPOSITORY
+                  value: /copies/restic
+                - name: RESTIC_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: password
+                      key: password
+              volumeMounts:
+                - name: copies
+                  mountPath: /copies
+                - name: files
+                  mountPath: /files
+          volumes:
+            - name: copies
+              persistentVolumeClaim:
+                claimName: copies
+            - name: files
+              configMap:
+                name: files

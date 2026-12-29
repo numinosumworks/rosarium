@@ -41,4 +41,4 @@ make ends 0.3.0 serve.blood 's|^fn run_serve(.*{$|&\n    for f in ["owned.json",
 # Runs, and never answers.
 make silent 0.3.0 serve.blood 's|^fn run_serve(.*{$|&\n    std.sys.Clock.sleep(std.time.millis(3600000))|'
 # Answers, but looks for what it knows in another place.
-make forgets 0.3.0 serve.blood 's|data: "/var/lib/rosarium"|data: "/var/lib/rosarium/new"|'
+make forgets 0.3.0 serve.blood 's|data: str = "/var/lib/rosarium"|data: str = "/var/lib/rosarium/new"|'

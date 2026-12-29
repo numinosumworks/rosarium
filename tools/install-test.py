@@ -165,7 +165,8 @@ os.makedirs("/run/sshd", exist_ok=True)
 run("usermod", "--password", "*", "keeper")
 run("chown", "-R", "keeper", repo)
 ENV["GIT_CONFIG_COUNT"], ENV["GIT_CONFIG_KEY_0"], ENV["GIT_CONFIG_VALUE_0"] = "1", "safe.directory", "*"
-sshd = subprocess.Popen(["/usr/sbin/sshd", "-D", "-e", "-f", settings], stderr=open(os.path.join(work, "sshd.log"), "w"))
+SSHD = ["/usr/sbin/sshd", "-D", "-e", "-f", settings]
+sshd = subprocess.Popen(SSHD, stderr=open(os.path.join(work, "sshd.log"), "w"))
 address = f"ssh://keeper@127.0.0.1:{SSH_PORT}{repo}"
 cluster = real_cluster.Cluster() if K3S else fake_cluster.Cluster(work, 18746).start()
 before = machine()
@@ -223,7 +224,7 @@ answer = confirmed("follow", address, "main")
 check("the owner chooses the repository", answer.get("changed"), answer)
 public = next((step["action"] for step in answer.get("next", []) if "ssh-ed25519" in step["action"]), "")
 check("Rosarium shows its own key", public, answer)
-check("without its key, the repository stays closed", wait(lambda: any(f["code"] == "REPOSITORY_UNREACHABLE" or "key" in f["cause"] for f in status()["faults"])), status())
+check("without its key, the repository stays closed", wait(lambda: any(f["code"] == "GIT_UNREACHABLE" and "does not accept the key" in f["cause"] for f in status()["faults"])), status())
 with open(allowed, "w") as file:
     file.write('restrict,command="git-upload-pack \'%s\'" %s\n' % (repo, public[public.index("ssh-ed25519"):]))
 rosarium("sync")
@@ -293,6 +294,36 @@ log = open("/var/log/rosarium/system-changes.log").read()
 check("every change is in the log, with its result", all(text in log for text in ('"action":"install"', '"action":"upgrade"', '"action":"rollback"', '"result":"done"', '"result":"failed: ')), log)
 folder = os.stat("/var/log/rosarium")
 check("neither the service nor the agent can change that log", folder.st_uid == 0 and folder.st_mode & 0o022 == 0 and all(run("sh", "-c", "echo x >> /var/log/rosarium/system-changes.log", user=user).returncode != 0 for user in ("rosarium", "agent")), oct(folder.st_mode))
+
+# Without internet: no repository and no way out, and the server starts again.
+sshd.terminate()
+sshd.wait()
+if not K3S:
+    run("ip", "link", "set", "eth0", "down")
+rosarium("sync")
+check("a repository that is away is a fault with a next step", wait(lambda: "GIT_UNREACHABLE" in [f["code"] for f in status()["faults"]]), status())
+run("systemctl", "restart", "rosarium")
+wait(lambda: status().get("cluster") == "connected" and status()["cluster_compared"])
+cluster.edit(SITE, ("data", "a"), "by hand")
+check("without internet, the app stays as in the last commit, also after a restart", wait(lambda: site() == "three") and cluster.get(SITE)["metadata"]["uid"] == uid, (site(), status()))
+if not K3S:
+    run("ip", "link", "set", "eth0", "up")
+commit("made meanwhile", "later")
+run("chown", "-R", "keeper", repo)
+sshd = subprocess.Popen(SSHD, stderr=open(os.path.join(work, "sshd.log"), "a"))
+check("with internet, it catches up by itself", wait(lambda: site() == "later" and status().get("healthy"), 200), status())
+check("and goes on", follows("three"), status())
+
+if K3S:
+    # A repository of 1 GB, of which the apps are a small part.
+    os.makedirs(os.path.join(repo, "photos"))
+    for number in range(20):
+        with open(os.path.join(repo, f"photos/{number}.raw"), "wb") as file:
+            file.write(os.urandom(52_000_000))
+    check("a repository of 1 GB is followed", follows("big") and int(run("du", "-sm", DATA + "/repository.git").stdout.split()[0]) > 1000, (status(), run("du", "-sm", DATA + "/repository.git").stdout))
+    peak = int(run("systemctl", "show", "--property=MemoryPeak", "--value", "rosarium").stdout.strip())
+    print(f"      the service with git used at most {peak // 1_000_000} MB, with the files that the system keeps in memory", flush=True)
+    check("and the next small commit too", follows("three"), status())
 
 # An upgrade that the power cut off.
 open("/var/lib/rosarium-unfinished", "w").close()
