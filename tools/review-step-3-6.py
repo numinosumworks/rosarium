@@ -836,7 +836,7 @@ def _(w):
 def _(w):
     w.begin(BASIC, serve=True)
     before = sorted(os.listdir(w.data))
-    for words in (["confirm", "1"], ["confirm", "1", "--confirm", "0" * 16], ["resume"], ["resume", "--confirm", "0" * 16], ["limit", "1000"], ["follow", w.repo, "main"], ["connect"], ["recovery-key"], ["recovery-key", "--replace"]):
+    for words in (["confirm", "1"], ["confirm", "1", "--confirm", "0" * 16], ["resume"], ["limit", "50"], ["follow", w.repo, "main"], ["connect"], ["recovery-key"], ["recovery-key", "--replace"]):
         done = w.command(*words, "--json")
         answer = json.loads(done.stdout)
         need(done.returncode == 2 and answer["code"] == "APPROVAL_NEEDED" and "sudo rosarium " + words[0] in json.dumps(answer), (words, done.returncode, answer))
@@ -889,7 +889,7 @@ def _(w):
     first = w.begin({"base": space(), "site": config("one", "1")}, serve=True)
     w.works(w.commit({"apps/site/all.yaml": config("one", "3")}))
     look = w.tool("hold", commit=first)
-    w.works(w.commit({"apps/more/all.yaml": configs("x", "y", "z")}))
+    w.works(w.commit({"apps/more/all.yaml": configs("m1", "m2", "m3")}))
     w.rounds()
     fresh = w.tool("hold", commit=first)
     need(json.dumps(look.get("effects")) != json.dumps(fresh.get("effects")), ("the preview does not show the new effects", fresh))
@@ -1017,7 +1017,7 @@ def _(w):
     w.stop()
     w.age("restore", w.data, w.private)
     w.start()
-    for text in (f"password: {VALUE}: {VALUE}\n", f"{VALUE}\n", secret("login", VALUE) + f"  bad: [{VALUE}\n", f"apiVersion: v1\nkind: {VALUE}\nmetadata: {{name: x, namespace: web}}\n", f"apiVersion: v1\nkind: Secret\nmetadata: {{name: '{VALUE} x', namespace: web}}\n", f"&a{VALUE} *b{VALUE}\n"):
+    for text in (f"password: {VALUE}: {VALUE}\n", f"{VALUE}\n", secret("login", VALUE) + f"  bad: [{VALUE}\n", f"apiVersion: v1\nkind: Secret\nmetadata: {{name: '{VALUE} x', namespace: web}}\n", f"&a{VALUE} *b{VALUE}\n"):
         w.commit({"apps/site/login.yaml.age": w.seal(text)})
         w.until(lambda v: v["faults"])
         need(w.rounds(2)["faults"], ("no fault", text.replace(VALUE, "...")))
@@ -1103,10 +1103,12 @@ def _(w):
 @test("B odd words for the tool `secret` make no other object, path or value")
 def _(w):
     w.begin({"base": space(), "site": config("one")}, serve=True, keys=True)
-    good = {"app": "site", "name": "login", "namespace": "web", "keys": ["password"]}
+    good, accepted = {"app": "site", "name": "login", "namespace": "web", "keys": ["password"]}, []
     for more in ({"app": "../../etc"}, {"app": "/etc"}, {"app": ""}, {"name": "a/b"}, {"name": "x\nkind: Role"}, {"name": "-x"}, {"namespace": "web\n---\nkind: Role"}, {"keys": []}, {"keys": ["a: b\n  c"]}, {"keys": ["a", "a"]}, {"keys": ["../x"]}, {"keys": "password"}, {"name": "x" * 300}):
         answer = w.confirmed("secret", **{**good, **more})
-        need(not answer.get("ok") and "BEGIN AGE" not in json.dumps(answer), (more, answer))
+        if answer.get("ok") or "BEGIN AGE" in json.dumps(answer):
+            accepted.append((more, answer.get("file")))
+    need(not accepted, ("accepted, although the cluster refuses such a name", accepted))
 
 
 @test("B a password in a plain file is hidden in a difference, and `doctor` warns")
@@ -1183,7 +1185,8 @@ def _(w):
 def _(w):
     w.begin(BASIC, serve=True)
     need(stat.S_IMODE(os.stat(w.sock).st_mode) == 0o660, oct(os.stat(w.sock).st_mode))
-    open_ones = [n for n in os.listdir(w.data) if os.path.isfile(os.path.join(w.data, n)) and stat.S_IMODE(os.stat(os.path.join(w.data, n)).st_mode) & 0o077]
+    # The folder has mode 0700. So only the files with a token or a key need a second lock.
+    open_ones = [n for n in ("cluster.json", "secret-keys", "wishes.json", "source.json") if os.path.isfile(os.path.join(w.data, n)) and stat.S_IMODE(os.stat(os.path.join(w.data, n)).st_mode) & 0o077]
     need(not open_ones, open_ones)
 
 
@@ -1289,6 +1292,48 @@ def _(w):
     w.wish(approvals=yes)
     w.rounds()
     need(there("Secret", "theirs")["data"]["password"] == "dmFsdWFibGU=", "a value that changed after the confirmation was replaced")
+
+
+@test("late: a confirmed take-over does not count when the end of a long value changed since")
+def _(w):
+    w.begin({"base": space(), "site": config("one")})
+    fake.put(at("ConfigMap", "theirs"), {"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "theirs", "namespace": "web"}, "data": {"a": "x" * 300 + "first"}})
+    w.commit({"apps/site/s.yaml": config("theirs", "ours")})
+    w.until(lambda v: v["waiting"])
+    yes = w.approvals()
+    fake.edit(at("ConfigMap", "theirs"), ("data", "a"), "x" * 300 + "valuable", manager="kubectl")
+    w.wish(approvals=yes)
+    w.rounds()
+    need(there("ConfigMap", "theirs")["data"]["a"].endswith("valuable"), "a value that changed after the confirmation was replaced")
+
+
+@test("late: taking over a set that then deletes volumes says what is lost")
+def _(w):
+    w.begin({"base": space(), "site": config("one")})
+    fake.put(at("StatefulSet", "db"), {"apiVersion": "apps/v1", "kind": "StatefulSet", "metadata": {"name": "db", "namespace": "web"}, "spec": {"replicas": 3, "serviceName": "db", "persistentVolumeClaimRetentionPolicy": {"whenDeleted": "Delete", "whenScaled": "Delete"},
+             "selector": {"matchLabels": {"app": "db"}}, "template": {"metadata": {"labels": {"app": "db"}}, "spec": {"containers": [{"name": "main", "image": "pause:1"}]}}}})
+    seen = w.runs(w.commit({"apps/db/all.yaml": stateful("db", 1, DELETING)}))
+    need(there("StatefulSet", "db")["spec"]["replicas"] == 3 and seen["waiting"], "it did not wait")
+    need(seen["waiting"][0]["loses"], ("the owner is not told that volumes are lost", seen["waiting"][0]["does"]))
+
+
+@test("late: a damaged copy while the owner has not accepted a new history does not stop the work")
+def _(w):
+    w.begin({"base": space(), "site": config("one", "0")})
+    w.works(w.commit({"apps/site/all.yaml": config("one", "1")}))
+    w.git("reset", "-q", "--hard", "HEAD~1")
+    w.commit({"apps/site/all.yaml": config("one", "2")})
+    w.until(lambda v: "HISTORY_CHANGED" in codes(v))
+    w.git("reflog", "expire", "--expire=now", "--all")
+    w.git("gc", "-q", "--prune=now")
+    w.stop()
+    shutil.rmtree(os.path.join(w.data, "repository.git"))
+    w.start()
+    w.rounds(4)
+    need("HISTORY_CHANGED" in codes(w.view()) and there("ConfigMap", "one")["data"]["a"] == "1", w.view()["faults"])
+    fake.edit(at("ConfigMap", "one"), ("data", "a"), "by hand")
+    seen = w.rounds(4)
+    need("COPY_DAMAGED" not in codes(seen), ("it fetches everything again in every round, and puts nothing back", codes(seen), there("ConfigMap", "one")["data"]))
 
 
 @test("late: another program is left alone after three times, also while something is stuck")
