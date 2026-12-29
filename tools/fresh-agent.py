@@ -226,13 +226,14 @@ def setup():
 
 def check():
     before, good = json.load(open(STATE)), True
-    head = run("git", "-c", "safe.directory=*", "--git-dir", BARE, "rev-parse", "main").strip()
+    # The agent can write the settings of this repository, and those can start programs. So never as root.
+    head = run("git", "--git-dir", BARE, "rev-parse", "main", user="agent", cwd="/home/agent").strip()
     wait(lambda: rosarium("status")["running_commit"] == head, 30)
     now, apps = rosarium("status"), states()
     images = {name: ((cluster(f"/apis/apps/v1/namespaces/{name}/deployments/{name}") or {}).get("spec", {}).get("template", {}).get("spec", {}).get("containers") or [{}])[0].get("image") for name in ("photos", "music", "wiki", "notes")}
     volume = cluster("/api/v1/namespaces/gallery/persistentvolumeclaims/data")
     secrets = [one for one in (cluster("/api/v1/namespaces/notes/secrets") or {}).get("items", [])]
-    history = run("git", "-c", "safe.directory=*", "--git-dir", BARE, "log", "-p", "--format=%H %B", "main")
+    history = run("git", "--git-dir", BARE, "log", "-p", "--no-textconv", "--no-ext-diff", "--format=%H %B", "main", user="agent", cwd="/home/agent")
     leaked = [value for space in ("wiki", "notes") for one in (cluster(f"/api/v1/namespaces/{space}/secrets") or {}).get("items", []) for value in one.get("data", {}).values() if value in history or __import__("base64").b64decode(value).decode() in history]
     for what, passed, more in [
         ("the newest commit is in use", now["running_commit"] == head, now),
