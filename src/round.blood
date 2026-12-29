@@ -51,7 +51,7 @@ priv fn read_step(action: str) -> Step { Step { action: action.clone(), needs: "
 struct Ready { commit: str, targets: Vec<Version>, fallen: Vec<Fallen>, found: Compared, closed: Vec<Fault> }
 
 /// Reads the files of a commit, with older files for apps that went back, and compares them.
-priv fn prepare(data: str, commit: str, p: Progress, own: Vec<Owned>, mut m: Memory) -> Ready needs { Cluster, std.sys.Process } fails { GitFailed, Unreachable, Invalid } {
+priv fn prepare(data: str, commit: str, p: Progress, own: Vec<Owned>, mut m: Memory) -> Ready needs { Cluster, std.sys.Process, std.sys.Fs } fails { GitFailed, Unreachable, Invalid } {
     let files = list_files(data, commit)?
     let closed: Vec<Fault> = []
     let closed_apps: Vec<str> = []
@@ -257,6 +257,8 @@ priv fn round_inner(data: str, pace: Pace, mut p: Progress, mut m: Memory, with_
     }
     let .Some(r) = ready else { return }
     view.compared = now_s()
+    // What is gone from the cluster leaves the list, too.
+    if r.found.own != own { OwnList.save(r.found.own)? }
     for f in r.closed { view.faults.push(f.clone()) }
     if r.commit != p.running { log_event(Event { event: "commit chosen", about: r.commit.clone() }) }
     p.running = r.commit.clone()

@@ -1,0 +1,37 @@
+name: age
+
+on:
+  pull_request:
+    paths: [src/age.blood, src/secret.blood, src/age_check.blood, src/agecheck/**, tools/age-test.py, .github/workflows/age.yml, .github/actions/age/**, package.lock]
+
+permissions:
+  contents: read
+
+jobs:
+  age:
+    name: age (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: C2SP/CCTV
+          ref: b88c4b206254ac543df240097e0f1fcc6a664821
+          path: cctv
+          persist-credentials: false
+      - uses: ./.github/actions/blood
+      - uses: ./.github/actions/age
+      - run: blood build rosarium.agecheck.main -o target/agecheck
+      - name: Official tests, and the original age
+        run: python3 tools/age-test.py target/agecheck cctv/age/testdata original

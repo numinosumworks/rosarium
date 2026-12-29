@@ -433,6 +433,7 @@ def stopping():
     wanted = {at(kind, one.split("name: ")[1].split(",")[0]) for text in files.values() if text for one in text.split("---\n") if one for kind in [one.split("kind: ")[1].split("\n")[0]]}
     check("nothing is missing, and nothing is left over", set(fake.all()) - base == wanted - base, set(fake.all()) ^ (wanted | base))
     check("nothing of somebody else was touched", all(p in fake.all() and json.dumps(fake.all()[p]["metadata"]["uid"]) == u for p, u in foreign.items()))
+    rounds(1)
     with open(os.path.join(data, "owned.json")) as file:
         listed = {o["uid"] for o in json.load(file)["objects"]}
     made = {o["metadata"]["uid"] for o in fake.all().values() if any(m["manager"] == "rosarium" for m in o["metadata"].get("managedFields", []))}
