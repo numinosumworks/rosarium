@@ -29,6 +29,14 @@ jobs:
         run: |
           mkdir "$RUNNER_TEMP/releases"
           tools/make-test-releases.sh "$RUNNER_TEMP/releases"
+      # Only for the fresh-agent test. It has a throwaway key, and is no release.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-release-${{ matrix.arch }}
+          path: |
+            ${{ runner.temp }}/releases/first.release
+            ${{ runner.temp }}/releases/install.sh
+          retention-days: 5
       - name: Install, upgrade, break and remove it on each supported system
         run: |
           failed=
