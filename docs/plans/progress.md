@@ -49,6 +49,24 @@ The list from [the design](../design.md). A box is ticked only after the command
 | The work follows the assignment from the open pull request #5, and this branch starts from its commit `41c9db4` | The file was not on `main` when the work started, but the owner's message named it and said that it holds the owner's decisions. **Pull request #5 is still the owner's to merge** |
 | X25519 keys, although `age` 1.4 calls them legacy | The assignment decided it, and Blood has no ML-KEM. **The owner should read [proposed decision 0006](../adr/0006-x25519-keys-for-now.md)** |
 
+| Rule L8 is followed as it is in the owner's pull request #7 of the `.github` repository, commit `9f8e13a` | The owner said during the work that it is approved, but it was not on `main` yet. **Pull request #7 is still the owner's to merge** |
+| What happens to a field that a file names and another program changes, see [proposed decision 0007](../adr/0007-which-fields-are-rosariums.md) | The agreement and the design say different things about it |
+
+## The agreement between the works (L8)
+
+The owner added this on 29 December, after step 2 was built. Compared with the code of that moment:
+
+| Part | Result |
+|---|---|
+| Answers with `v`, `ok`, `code`, `cause`, `next`, and exit status 2 for a refusal | Changed: `version` had no `v`, and a wrong command gave plain text. Test: `src/main_tests.blood` |
+| Rosarium never applies `status`, and leaves fields of other programs alone | Was so already, without a test. Tests added to `tools/compare-test.py` |
+| `fieldManager=rosarium`, only own objects, labels with `numinosumworks.github.io/`, no own resource types, a token | Was so already |
+
+Still to build, each with a test:
+
+- [ ] Step 6: places, modes and groups on the server, the shared commands and codes, `connect --config FILE` with a token
+- [ ] Step 8: `backup` and `restore`. Rosarium applies a route, and the real Nekyia serves it
+
 ## Blocked
 
 Nothing.

@@ -1,0 +1,11 @@
+namespace rosarium
+
+/// One thing to do next. `needs` is read, operate or owner.
+@derive(std.Eq, std.Json, std.JsonSchema)
+pub struct Step { action: str, needs: str }
+
+/// Why something was refused. Every work of Numinosum answers in this shape (L8).
+@derive(std.Json, std.JsonSchema)
+pub struct Failure { v: u64, ok: bool, code: str, cause: str, next: Vec<Step> }
+
+fn failure(code: str, cause: str, next: Step) -> str { std.json.encode(Failure { v: 1, ok: false, code: code.clone(), cause: cause.clone(), next: [next.clone()] }) }

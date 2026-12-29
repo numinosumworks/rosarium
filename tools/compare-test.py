@@ -90,6 +90,15 @@ def edit(kind, name, place, value, space="web"):
         fake.edit(PLACES[kind].format(space, name), place, value)
 
 
+def by_program(kind, name, place, value, space="web"):
+    """Another program writes a field, as Nekyia and Vas do."""
+    if not REAL:
+        return fake.edit(PLACES[kind].format(space, name), place, value, manager="vas")
+    for part in reversed(place):
+        value = {part: value}
+    kubectl("patch", kind, name, "-n", space, "--type=merge", "--field-manager=vas", *(["--subresource=status"] if place[0] == "status" else []), "-p", json.dumps(value))
+
+
 def folder(**apps):
     shutil.rmtree(files, ignore_errors=True)
     for app, text in apps.items():
@@ -139,6 +148,17 @@ check("applying again changes nothing", seen["code"] == "" and actions(seen) == 
 edit("ConfigMap", "site", ("data", "a"), "by hand")
 seen = rosarium("apply")
 check("a change by hand is shown and put back", actions(seen) == [("Change", "ConfigMap", "site")] and seen["changes"][0]["differences"] == [{"at": "data.a", "before": "by hand", "after": "one"}] and get("ConfigMap", "site")["data"]["a"] == "one", seen)
+
+# Rule L8: other works write the status and fields of their own, and Rosarium leaves them alone.
+by_program("Service", "site", ("metadata", "annotations", "vas-note"), "of another program")
+by_program("Service", "site", ("status", "loadBalancer", "ingress"), [{"ip": "192.0.2.7"}])
+seen = rosarium("apply")
+found = get("Service", "site")
+check("the status and the fields of another program stay", actions(seen) == [] and found["metadata"]["annotations"]["vas-note"] == "of another program" and found["status"]["loadBalancer"]["ingress"][0]["ip"] == "192.0.2.7", (seen, found))
+folder(site=program("site") + SERVICE.rstrip("-\n") + "\nstatus: {loadBalancer: {ingress: [{ip: 192.0.2.99}]}}\n---\n" + config("site") + SPACE, other=config("other"))
+seen = rosarium("apply")
+check("a status in a file is never applied", actions(seen) == [] and get("Service", "site")["status"]["loadBalancer"]["ingress"][0]["ip"] == "192.0.2.7", seen)
+folder(site=program("site") + SERVICE + config("site") + SPACE, other=config("other"))
 
 edit("ConfigMap", "site", ("data", "extra"), "added by hand")
 edit("ConfigMap", "site", ("metadata", "annotations", "note"), "by hand")

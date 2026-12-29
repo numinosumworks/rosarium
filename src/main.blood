@@ -4,16 +4,17 @@ const VERSION: str = "0.1.0"
 
 /// The answer to `rosarium version`, as JSON.
 pub fn version_json() -> str {
-    "{\"ok\":true,\"name\":\"rosarium\",\"version\":\"$VERSION\"}"
+    "{\"v\":1,\"ok\":true,\"name\":\"rosarium\",\"version\":\"$VERSION\"}"
 }
 
-/// Runs the command given on the command line. Exit status 2 means wrong use.
+/// Runs the command given on the command line. Exit status 2 means that it was refused.
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
-    let args = std.os.args()
-    if args.len() == 1 && args[0] == "version" {
-        std.sys.Stdio.write_out("${version_json()}\n")?
-        return 0
-    }
-    std.sys.Stdio.eprintln("Use: rosarium version")
-    2
+    let (status, text) = run_main(std.os.args())
+    std.sys.Stdio.write_out("$text\n")?
+    status
+}
+
+fn run_main(args: Vec<str>) -> (u8, str) {
+    if args.len() == 1 && args[0] == "version" { return (0, version_json()) }
+    (2, failure("WRONG_USE", "Use: rosarium COMMAND, such as version", Step { action: "version", needs: "read" }))
 }
