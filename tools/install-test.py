@@ -315,14 +315,14 @@ check("with internet, it catches up by itself", wait(lambda: site() == "later" a
 check("and goes on", follows("three"), status())
 
 if K3S:
-    # A repository of 1 GB, of which the apps are a small part.
+    # A repository of more than 1 GB, also when it is counted as 1024 MiB, of which the apps are a small part.
     os.makedirs(os.path.join(repo, "photos"))
-    for number in range(20):
+    for number in range(22):
         with open(os.path.join(repo, f"photos/{number}.raw"), "wb") as file:
             file.write(os.urandom(52_000_000))
     # How long it takes is measured, not promised. The server that packs it runs on the same machine.
     began = time.time()
-    check("a repository of 1 GB is followed", follows("big", 900) and int(run("du", "-sm", DATA + "/repository.git").stdout.split()[0]) > 1000, (status(), run("du", "-sm", DATA + "/repository.git").stdout))
+    check("a repository of 1 GB is followed", follows("big", 900) and int(run("du", "-sm", DATA + "/repository.git").stdout.split()[0]) > 1024, (status(), run("du", "-sm", DATA + "/repository.git").stdout))
     print(f"      that took {time.time() - began:.0f} seconds", flush=True)
     peak = int(run("systemctl", "show", "--property=MemoryPeak", "--value", "rosarium").stdout.strip())
     print(f"      the service with git used at most {peak // 1_000_000} MB, with the files that the system keeps in memory", flush=True)
