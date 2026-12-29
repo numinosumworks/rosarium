@@ -150,8 +150,14 @@ priv fn sort_waiting(mut p: Progress, w: Wishes, r: Ready, mut view: View) -> Ve
     for a in w.approvals { for x in a.prints { if p.used.contains("${a.turn} $x") || !prints.contains(x) { used.push("${a.turn} $x") } } }
     p.used = used
     if !p.started {
-        if r.found.changes.is_empty() { return [] }
+        // Without apps there is nothing to look at yet.
+        if r.targets.is_empty() && r.found.changes.is_empty() { return [] }
         let first = waiting_of(mut p, "this is the first look at the repository", r, r.found.changes)
+        if first.prints.is_empty() {
+            // An answer without changes would count as one about the history.
+            first.does = ["changes nothing now, because the cluster is like the files. Later commits are then applied by themselves"]
+            first.prints = ["nothing is different"]
+        }
         if !w.approvals.any({ a => a.commit == commit && a.hash == first.hash && !p.used.contains("${a.turn} ${a.hash}") }) {
             view.waiting.push(first)
             return []

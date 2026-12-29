@@ -354,6 +354,7 @@ for _ in range(8):
 racer.kill()
 racer.wait()
 run("pkill", "-u", "agent", "-x", "sh")
+check("the agent did exchange a backup", any(name.startswith("gone-") for name in os.listdir(theirs)), os.listdir(theirs))
 check("root writes nothing through a link that an agent put into its folder", open(victim + "/data/source.json").read() == "of the system" and os.listdir(victim) == ["data"] and os.listdir(victim + "/data") == ["source.json"], run("ls", "-laR", victim, theirs).stdout[-1500:])
 shutil.rmtree(victim)
 shutil.rmtree(theirs)

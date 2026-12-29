@@ -375,7 +375,7 @@ fn remove_service() needs { std.sys.Process, std.sys.Fs } fails { Unfit } {
         let _ = run_system("systemctl", ["daemon-reload"])?
         let _ = run_system("systemctl", ["reset-failed", "rosarium"]) ?? ""
     }
-    remove_all([PROGRAM, "/usr/local/lib/rosarium", RESTORE_FROM, "$DATA.part", "$DATA.old"])?
+    remove_all([PROGRAM, "/usr/local/lib/rosarium", RESTORE_FROM, BACKUP_PART, "$DATA.part", "$DATA.old"])?
     if !is_there(UNFINISHED) { remove_all([STATE_BEFORE])? }
 }
 

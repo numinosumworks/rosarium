@@ -2,7 +2,7 @@ name: review
 
 on:
   pull_request:
-    paths: [src/**, tools/review-step-3-6.py, tools/review-step-7-9.py, tools/fake_cluster.py, .github/workflows/review.yml, package.lock]
+    paths: [src/**, tools/review-step-3-6.py, tools/review-step-7-9.py, tools/review-repairs.py, tools/fake_cluster.py, .github/workflows/review.yml, package.lock]
 
 permissions:
   contents: read
@@ -25,6 +25,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/blood
+      - uses: ./.github/actions/age
       - run: |
           blood build rosarium.main -o target/rosarium
           blood build rosarium.follow.main -o target/follow
@@ -33,3 +34,5 @@ jobs:
         run: python3 tools/review-step-3-6.py target/follow target/rosarium target/agecheck
       - name: The tests of the agent that reviewed steps 7 to 9
         run: python3 tools/review-step-7-9.py target/rosarium target/follow target/agecheck
+      - name: The tests of the agent that checked the repairs
+        run: python3 tools/review-repairs.py target/rosarium target/follow target/agecheck

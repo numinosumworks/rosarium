@@ -74,6 +74,7 @@ One thing to know: `.claude/settings.json` refuses `git push` to `main` with pat
 | 1 and 2 | [review-step-2.md](review-step-2.md), by an agent that did not write the code | 6 | All repaired. The 46 tests of the review pass, and `tools/check.sh` runs them: `python3 tools/review-step-2.py target/compare` |
 | 3 to 6 | [review-step-3-6.md](review-step-3-6.md), by another agent that did not write the code | 10, and 6 minor ones | All repaired. The 84 tests of the review pass, and one was added for a mistake in a repair. Workflow `review`: `python3 tools/review-step-3-6.py target/follow target/rosarium target/agecheck` |
 | 7 to 9 | [review-step-7-9.md](review-step-7-9.md), by a third agent that did not write the code | 3, and 4 minor ones | Repaired, except minor finding 4, see below. All 16 serious faults of the earlier reviews are repaired, the report says. The 35 tests of the review pass. Workflow `review`: `python3 tools/review-step-7-9.py target/rosarium target/follow target/agecheck` |
+| The repairs of 7 to 9 | [review-repairs.md](review-repairs.md), by a fourth agent that wrote neither the code nor the review | **None**, and 10 minor ones | 8 of the minor ones are repaired. Workflow `review`: `python3 tools/review-repairs.py target/rosarium target/follow target/agecheck` |
 
 What changed after the review of steps 7 to 9:
 
@@ -83,6 +84,14 @@ What changed after the review of steps 7 to 9:
 - `doctor --check-files` names a secret that is not encrypted, and an `.age` file without its beginning or end.
 - A full disk before an upgrade no longer leaves a wrong version for `rollback`, and a temporary file that disappears no longer stops a backup.
 - Finding 4 stays: after an upgrade that was cut off, `rollback` keeps the data as the new version left it. The good copy stays in `/var/lib/rosarium-before-TIME`. This matters only when a later version changes the form of its data.
+
+What changed after the check of these repairs, which no other agent looked at again:
+
+- The first look also waits when nothing is different, so the owner can always end it.
+- `backup` works in a shared folder of a group, goes into no other folder, and writes its note last, so a backup that was cut off is refused. Its working folder goes away with `uninstall`.
+- The preview of `restore` names a recovery key that comes from the backup.
+- `doctor --check-files` finds more kinds of broken `.age` files, and refuses very large ones without reading them.
+- Two stay: two backups that root starts at the same moment can disturb each other, and a power loss between two steps of an upgrade can make the first `rollback` offer the version that runs already. A second one works.
 
 What changed after the review of steps 3 to 6:
 

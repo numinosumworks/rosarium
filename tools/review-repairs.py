@@ -398,8 +398,9 @@ def _():
     with open(top + "/apps/x/huge.age", "wb") as file:
         file.write(b"age-encryption.org/v1\n")
         file.truncate(400_000_000)
-    done = subprocess.run(["/usr/bin/time", "-l", MAIN, "doctor", "--check-files", top, "--json"], capture_output=True, text=True, timeout=120, env=ENV, cwd=work)
-    used = int(re.search(r"(\d+)\s+maximum resident set size", done.stderr).group(1))
+    # Changed after the review: `/usr/bin/time -l` is only on a Mac.
+    child = subprocess.Popen([MAIN, "doctor", "--check-files", top, "--json"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=ENV, cwd=work)
+    used = os.wait4(child.pid, 0)[2].ru_maxrss * (1 if sys.platform == "darwin" else 1024)
     need(used < 100_000_000, f"{used // 1_000_000} MB for a file of 400 MB")
 
 

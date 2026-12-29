@@ -12,8 +12,10 @@ const BACKUP_PART: str = "/var/lib/rosarium-backup.part"
 
 /// Copies the finished backup `$2` into the new folder `$1`. Whoever owns the folder around it can put
 /// something else there meanwhile. After `cd` that no longer matters, and the folder must be the one
-/// that root just made: private, and empty.
-const HAND_OVER: str = r#"cd -P -- "$1" && [ "$(stat -c %u:%a .)" = 0:700 ] && [ -z "$(ls -A .)" ] && cp -a -- "$2/." ."#
+/// that root just made: no link, in the same folder, private, and empty. A shared folder of a group
+/// gives new folders one more bit, which is a 2 in front. The note about the backup comes last, so
+/// that a backup that was cut off has none.
+const HAND_OVER: str = r#"up="$(stat -L -c %d:%i -- "$(dirname -- "$1")")" && cd -P -- "$1" && [ "$(stat -c %d:%i ..)" = "$up" ] && [ "$(stat -c %d:%i -- "$1")" = "$(stat -c %d:%i .)" ] && [ "$(stat -c %u:%a . | sed s/:2/:/)" = 0:700 ] && [ -z "$(ls -A .)" ] && cp -a -- "$2/data" . && sync && cp -a -- "$2/." ."#
 
 /// What a backup says about itself.
 @derive(std.Json)
@@ -95,6 +97,7 @@ fn restore_state(place: str, confirm: str) -> str needs { std.sys.Process, std.s
     let effects = Effects { action: RESTORE, target: place.clone(), lines: ["Replaces what Rosarium knows with that of ${quoted(info.time)}"] }
     for l in brought_along("$RESTORE_FROM/data") catch { Unfit { why } => fail stopped("BACKUP_FAILED", why, again) } { effects.lines.push(l.clone()) }
     for l in ["The keys, the access to the cluster, and what Rosarium made since then stay known", "The files in the backup have the checksum ${sum[..16]}. The command backup showed the same one", APPS_STAY, "If Rosarium is not healthy with them, those of now come back"] { effects.lines.push(l.clone()) }
+    if !is_there("$DATA/$RECOVERY_FILE") && is_there("$RESTORE_FROM/data/$RECOVERY_FILE") { effects.lines.push("Makes new secrets also for the recovery key ${quoted((std.sys.Fs.read_text("$RESTORE_FROM/data/$RECOVERY_FILE") ?? "").trim())}") }
     if is_there("$RESTORE_FROM/data/$PAUSE_FILE") { effects.lines.push("The emergency stop is on afterwards, as in the backup") }
     if unless_confirmed(effects, "restore ${shell_word(place)}", confirm) is .Some(preview) { return preview }
     with_log(effects, "BACKUP_FAILED", LOOK_AT_LOG) { => try {
