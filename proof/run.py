@@ -32,7 +32,8 @@ for i in range(46):
 put("service.yaml", "apiVersion: v1\nkind: Service\nmetadata:\n  name: web\n  namespace: proof\nspec:\n  selector: {app: web}\n  ports: [{port: 80}]\n")
 put("deployment.yaml", "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n  namespace: proof\nspec:\n  replicas: 1\n  selector: {matchLabels: {app: web}}\n  template:\n"
     "    metadata: {labels: {app: web}}\n    spec: {containers: [{name: web, image: registry.k8s.io/pause:3.10}]}\n")
-run(keygen, "-o", f"{work}/key")
+# Since age 1.4, X25519 keys are no longer the default.
+run(keygen, "-pq=false", "-o", f"{work}/key")
 public = [l.split(": ")[1].strip() for l in open(f"{work}/key") if "public key" in l][0]
 hidden = base64.b64encode(os.urandom(24)).decode()
 secret = f"apiVersion: v1\nkind: Secret\nmetadata:\n  name: hidden\n  namespace: proof\nstringData:\n  password: \"{hidden}\"\n"
