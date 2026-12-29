@@ -48,7 +48,7 @@ priv fn owner_step(action: str) -> Step { Step { action: action.clone(), needs: 
 priv fn read_step(action: str) -> Step { Step { action: action.clone(), needs: "read" } }
 
 /// Everything that is ready to be applied from one commit.
-struct Ready { commit: str, targets: Vec<Version>, fallen: Vec<Fallen>, found: Compared, closed: Vec<Fault> }
+struct Ready { commit: str, targets: Vec<Version>, fallen: Vec<Fallen>, found: Compared, closed: Vec<Fault>, notes: Vec<Fault> }
 
 /// Reads the files of a commit, with older files for apps that went back, and compares them.
 priv fn prepare(data: str, commit: str, p: Progress, own: Vec<Owned>, mut m: Memory) -> Ready needs { Cluster, std.sys.Process, std.sys.Fs } fails { GitFailed, Unreachable, Invalid } {
@@ -97,9 +97,15 @@ priv fn prepare(data: str, commit: str, p: Progress, own: Vec<Owned>, mut m: Mem
         sources.push(Source { path: f.path.clone(), text })
     }
     m.blobs = used
-    let found = compare_all(read_objects(sources.filter({ s => !closed_apps.contains(app_of(s.path) ?? "") }))?, own, closed_apps)?
+    let objects = read_objects(sources.filter({ s => !closed_apps.contains(app_of(s.path) ?? "") }))?
+    let notes: Vec<Fault> = []
+    for o in objects {
+        if o.id.group != "" || o.id.kind != "Secret" || o.file.ends_with(".age") { continue }
+        if !names_in(value_in(o.value, ["data"])).is_empty() || !names_in(value_in(o.value, ["stringData"])).is_empty() { notes.push(Fault { code: "SECRET_NOT_ENCRYPTED", cause: "${name_of(o.id)} is in the repository for everyone to read. Git remembers it, so it needs a new value", about: o.file.clone(), next: [Step { action: "secret", needs: "operate" }] }) }
+    }
+    let found = compare_all(objects, own, closed_apps)?
     judge(mut found.changes, found.objects, p.waited, mut found.kinds)?
-    Ready { commit: commit.clone(), targets, fallen, found, closed }
+    Ready { commit: commit.clone(), targets, fallen, found, closed, notes }
 }
 
 /// Stands for one exact change. The commit from which the files of the app come says what is applied.
@@ -219,7 +225,8 @@ priv fn round_inner(data: str, pace: Pace, mut p: Progress, mut m: Memory, with_
     }
     view.source = .Some(from.clone())
     let w = read_state<Wishes>("$data/$WISHES_FILE")? ?? Wishes {}
-    let key = "${from.repository} ${from.branch}"
+    // Another repository or cluster is a new beginning, which the owner confirms.
+    let key = "${from.repository} ${from.branch} ${(read_access(data) ?? Access { server: "", ca: "", token: "" }).server}"
     if p.source != key {
         p = Progress { source: key, next_number: p.next_number, tries: w.tries }
         m.fetched = 0
@@ -260,6 +267,7 @@ priv fn round_inner(data: str, pace: Pace, mut p: Progress, mut m: Memory, with_
     // What is gone from the cluster leaves the list, too.
     if r.found.own != own { OwnList.save(r.found.own)? }
     for f in r.closed { view.faults.push(f.clone()) }
+    view.notes = r.notes.clone()
     if r.commit != p.running { log_event(Event { event: "commit chosen", about: r.commit.clone() }) }
     p.running = r.commit.clone()
     p.fallen = r.fallen.clone()

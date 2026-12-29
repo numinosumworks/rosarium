@@ -123,6 +123,8 @@ pub struct View {
     is_connected: bool = false,
     /// Why the files of the newest commit are not in use.
     faults: Vec<Fault> = [],
+    /// What `doctor` says besides them.
+    notes: Vec<Fault> = [],
     waiting: Vec<Waiting> = [],
     /// What still differs from the repository.
     changes: Vec<Change> = [],
@@ -138,24 +140,31 @@ pub struct View {
 pub shareable service Hub {
     fn view() -> View;
     fn set_view(view: View);
-    /// Asks for a round now. Returns the number of the last round that had begun.
+    /// Asks for a round now. Returns the number that `finished` reaches when it is done.
     fn wake(with_fetch: bool) -> u64;
     /// Whether somebody asked since the last call, and whether the branch must be read, too.
     fn take_wake() -> Option<bool>;
+    /// The number of the last round that somebody asked for and that is done.
+    fn finished() -> u64;
 }
 
-pub struct HubState { view: View = View {}, wake: Option<bool> = .None, begun: u64 = 0 }
+pub struct HubState { view: View = View {}, wake: Option<bool> = .None, begun: u64 = 0, done: u64 = 0 }
 
 pub layer Hub.Live: Hub {
     let state: Shared<Mutex<HubState>> = Shared.new_mutex<HubState>(HubState {})
     defer free_hub(move state)
 
     fn view() -> View { Shared.with_mutex<HubState, View>(state) { mut s => s.view.clone() } }
-    fn set_view(view: View) { Shared.with_mutex<HubState, ()>(state) { mut s => s.view = view.clone() } }
+    fn set_view(view: View) { Shared.with_mutex<HubState, ()>(state) { mut s =>
+            s.view = view.clone()
+            s.done = s.begun
+        }
+    }
+    fn finished() -> u64 { Shared.with_mutex<HubState, u64>(state) { mut s => s.done } }
     fn wake(with_fetch: bool) -> u64 {
         Shared.with_mutex<HubState, u64>(state) { mut s =>
             s.wake = .Some(with_fetch || (s.wake ?? false))
-            s.begun
+            s.begun + 1
         }
     }
     fn take_wake() -> Option<bool> {

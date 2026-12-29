@@ -1,0 +1,47 @@
+namespace rosarium
+
+const CONFIG: str = """
+apiVersion: v1
+kind: Config
+current-context: home
+contexts:
+- {name: other, context: {cluster: wrong, user: wrong}}
+- {name: home, context: {cluster: k3s, user: rosarium}}
+clusters:
+- {name: k3s, cluster: {server: "https://192.0.2.1:6443", certificate-authority-data: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCkFBPT0K}}
+users:
+- {name: rosarium, user: {token: abc.def}}
+"""
+
+test "a normal configuration of kubectl with a token can be used" {
+    provide { std.sys.MemFs } {
+        let access = read_config(CONFIG, "/etc")?
+        assert access == Access { server: "https://192.0.2.1:6443", ca: "-----BEGIN CERTIFICATE-----\nAA==\n", token: "abc.def" }
+        // The authority and the token can also stand in files of their own.
+        std.sys.Fs.make_dir_all("/etc")?
+        std.sys.write_text("/etc/ca.crt", access.ca)?
+        std.sys.write_text("/etc/token", "abc.def\n")?
+        let files = CONFIG.replace("certificate-authority-data: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCkFBPT0K", "certificate-authority: ca.crt").replace("token: abc.def", "tokenFile: /etc/token")
+        assert read_config(files, "/etc")? == access
+    }
+}
+
+test "a configuration that Rosarium cannot use safely is refused, without its token" {
+    provide { std.sys.MemFs } {
+        let bad: Vec<(str, str)> = [
+            ("https://192", "http://192"),
+            ("certificate-authority-data: LS0t", "insecure-skip-tls-verify: true, certificate-authority-data: LS0t"),
+            ("certificate-authority-data: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCkFBPT0K", "certificate-authority-data: AAAA"),
+            ("token: abc.def", "client-certificate-data: AAAA, client-key-data: AAAA"),
+            ("token: abc.def", "exec: {command: /bin/sh}"),
+            ("token: abc.def", "token: \"abc.def\\nX-Header: 1\""),
+            ("current-context: home", "current-context: missing"),
+            ("certificate-authority-data: LS0t", "proxy-url: \"http://192.0.2.9\", certificate-authority-data: LS0t"),
+            ("https://192.0.2.1:6443", "https://user:password@192.0.2.1:6443"),
+        ]
+        for (from, to) in bad {
+            assert CONFIG.contains(from)
+            match try read_config(CONFIG.replace(from, to), "/etc") { .Err(why) => { assert why.code == "CLUSTER_NOT_SUITABLE" && !why.cause.contains("abc.def") && !why.cause.contains("password@") }, .Ok(_) => { assert false } }
+        }
+    }
+}

@@ -1,0 +1,21 @@
+namespace rosarium
+
+test "an agent has eleven tools, and none of them is the owner's" {
+    let tools = agent_tools()?
+    assert std.text.join(tools.map({ t => t.name.clone() }), " ") == "status apps diff explain doctor report sync hold continue secret pause"
+    for t in tools {
+        assert !is_owners(t.name) && usage_of(t.name).is_some()
+        // Every tool that reads says so, and the schema refuses what it does not know.
+        assert t.input_schema.as_str().contains("\"additionalProperties\":false")
+    }
+}
+
+test "only confirm leaves the arguments, and everything else reaches the server as it is" {
+    let tools = agent_tools()?
+    let call = call_of(tools, "hold", "{\"commit\":\"abc\",\"confirm\":\"0123456789abcdef\"}")
+    assert call.confirm == "0123456789abcdef" && call.args == "{\"commit\":\"abc\"}"
+    // A tool without a preview has no confirm, and a wrong one stays for the server to refuse.
+    assert call_of(tools, "status", "{\"confirm\":\"x\"}").args == "{\"confirm\":\"x\"}"
+    assert call_of(tools, "hold", "{\"confirm\":5}").args == "{\"confirm\":5}"
+    assert call_of(tools, "confirm", "{\"number\":1}").tool == "confirm"
+}

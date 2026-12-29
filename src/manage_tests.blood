@@ -1,0 +1,154 @@
+namespace rosarium
+
+const PLACE: Place = Place { data: "/data", started: 0, is_test: true }
+const NASTY: str = "\u{1b}[2J\u{7}ok\r\nroot# "
+const HASH: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+const COMMIT: str = "1111111111111111111111111111111111111111"
+const OWNERS: [str; 7] = ["confirm", "follow", "connect", "resume", "limit", "recovery-key", "recovery-key"]
+
+fn said(uid: u32, tool: str, args: str, confirm: str) -> str needs { Manage } { Manage.call(Caller { uid, user: "u$uid" }, ToolCall { tool: tool.clone(), args: args.clone(), confirm: confirm.clone() }) }
+
+fn as_user(uid: u32, tool: str, args: str, confirm: str) -> ChangeAnswer needs { Manage } fails { std.json.Bad } { std.json.decode<ChangeAnswer>(said(uid, tool, args, confirm))? }
+
+/// Asks for a preview and confirms it.
+fn confirmed(uid: u32, tool: str, args: str) -> ChangeAnswer needs { Manage } fails { std.json.Bad } {
+    let preview = as_user(uid, tool, args, "")?
+    if !preview.ok || preview.confirm == "" { return preview }
+    as_user(uid, tool, args, preview.confirm)?
+}
+
+fn waiting(number: u64, hash: str) -> Waiting { Waiting { number, why: "stored data would be lost", commit: COMMIT, does: ["delete Deployment web/site"], loses: ["the claim web/files"], hash: hash.clone(), prints: ["print"] } }
+
+fn access(token: str) -> str { std.json.encode(Access { server: "https://192.0.2.1:6443", ca: "-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----\n", token: token.clone() }) }
+
+fn wishes() -> Wishes needs { std.sys.Fs } fails { Lost } { read_state<Wishes>("/data/$WISHES_FILE")? ?? Wishes {} }
+
+test "only user number 0 is the owner" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Null, std.sys.Random.Live, std.sys.SystemProcess, Log.Files("/data"), Hub.Live, Manage.Server(PLACE) } {
+        std.sys.Fs.make_dir_all("/data")?
+        Hub.set_view(View { waiting: [waiting(1, HASH)] })
+        let public = new_key()?.1
+        let args: Vec<str> = ["{\"number\":1}", "{\"repository\":\"/repo\",\"branch\":\"main\"}", access("abc"), "", "{\"changes_an_hour\":100}", "{\"public\":\"$public\"}", "{\"restore\":\"x\"}"]
+        for i in 0..OWNERS.len() {
+            for uid in [1u32, 1000, 4294967295] {
+                for confirm in ["", "0123456789abcdef"] {
+                    let answer = as_user(uid, OWNERS[i], args[i], confirm)?
+                    assert !answer.ok && answer.code == "APPROVAL_NEEDED" && answer.effects.is_none() && answer.next[0].needs == "owner" && answer.next[0].action.starts_with("sudo rosarium ${OWNERS[i]}")
+                }
+            }
+        }
+        for file in [WISHES_FILE, SOURCE_FILE, ACCESS_FILE, CHANGE_LIMIT_FILE, RECOVERY_FILE, AGE_KEY_FILE] { assert !std.sys.Fs.exists("/data/$file")? }
+        // Nor can the arguments claim it.
+        for more in ["{\"number\":1,\"uid\":0}", "{\"number\":1,\"user\":\"root\"}"] { assert as_user(1000, "confirm", more, "")?.code == "WRONG_USE" }
+    }
+}
+
+test "a confirmation counts for one exact change" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Null, std.sys.Random.Live, std.sys.SystemProcess, Log.Files("/data"), Hub.Live, Manage.Server(PLACE) } {
+        std.sys.Fs.make_dir_all("/data")?
+        Hub.set_view(View { waiting: [waiting(1, HASH)] })
+        let preview = as_user(0, "confirm", "{\"number\":1}", "")?
+        let .Some(effects) = preview.effects else { assert false; return }
+        assert !preview.changed && effects.lines.any({ l => l.contains("LOST FOR GOOD") && l.contains("web/files") }) && wishes()?.approvals.is_empty()
+        // Another change now stands under the same number.
+        Hub.set_view(View { waiting: [waiting(1, HASH.replace("a", "b"))] })
+        assert as_user(0, "confirm", "{\"number\":1}", preview.confirm)?.code == "PREVIEW_OUTDATED" && wishes()?.approvals.is_empty()
+        Hub.set_view(View { waiting: [waiting(1, HASH)] })
+        assert as_user(0, "confirm", "{\"number\":1}", preview.confirm)?.changed
+        assert wishes()?.approvals == [Approval { commit: COMMIT, hash: HASH, prints: ["print"] }]
+        assert as_user(0, "confirm", "{\"number\":2}", "")?.code == "NOT_FOUND"
+    }
+}
+
+test "everybody can stop everything, and only the owner lifts it" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Null, std.sys.Random.Live, std.sys.SystemProcess, Log.Files("/data"), Hub.Live, Manage.Server(PLACE) } {
+        std.sys.Fs.make_dir_all("/data")?
+        assert !is_paused("/data") && as_user(1000, "pause", "", "")?.changed && is_paused("/data")
+        for tool in ["hold", "continue"] { assert as_user(1000, tool, "", "")?.code == "CHANGES_PAUSED" }
+        assert as_user(0, "follow", "{\"repository\":\"/repo\",\"branch\":\"main\"}", "")?.code == "CHANGES_PAUSED"
+        // Again is no error, and the stop stays.
+        assert as_user(1000, "pause", "", "")?.ok && as_user(1000, "resume", "", "")?.code == "APPROVAL_NEEDED" && is_paused("/data")
+        assert as_user(0, "resume", "", "")?.changed && !is_paused("/data")
+    }
+}
+
+test "an agent makes at most ten changes an hour, and only the owner changes that" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Null, std.sys.Random.Live, std.sys.SystemProcess, Log.Files("/data"), Hub.Live, Manage.Server(PLACE) } {
+        std.sys.Fs.make_dir_all("/data")?
+        Hub.set_view(View { progress: Progress { fallen: [Fallen { app: "site", print: "x", to: "", commit: COMMIT, why: "no", time: 1 }] } })
+        for _ in 0..10 { assert confirmed(1000, "continue", "")?.changed }
+        let refused = confirmed(1000, "continue", "")?
+        assert refused.code == "CHANGE_LIMIT_REACHED" && refused.until != "" && wishes()?.tries == 10
+        // Another user has no other limit, and the stop has none.
+        assert confirmed(1001, "continue", "")?.code == "CHANGE_LIMIT_REACHED" && as_user(1000, "pause", "", "")?.changed && as_user(0, "resume", "", "")?.changed
+        assert as_user(0, "limit", "{\"changes_an_hour\":11}", "")?.changed && confirmed(1000, "continue", "")?.changed && confirmed(1000, "continue", "")?.code == "CHANGE_LIMIT_REACHED"
+        for bad in ["0", "101", "-1", "\"5\""] { assert as_user(0, "limit", "{\"changes_an_hour\":$bad}", "")?.code == "WRONG_USE" }
+    }
+}
+
+test "no key and no token gets into an answer, the log or a report" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Null, std.sys.Random.Live, std.sys.SystemProcess, Log.Files("/data"), Hub.Live, Manage.Server(PLACE) } {
+        std.sys.Fs.make_dir_all("/data")?
+        let (private, public) = new_key()?
+        let answers: Vec<str> = [said(0, "recovery-key", "{\"public\":\"$public\"}", "")]
+        assert answers[0].contains("\"changed\":true")
+        // A second one would leave every secret in the repository with the old one.
+        assert as_user(0, "recovery-key", "{\"public\":\"${new_key()?.1}\"}", "")?.code == "RECOVERY_KEY_EXISTS"
+        answers.push(said(0, "recovery-key", "{\"restore\":\"$private\"}", ""))
+        assert answers[1].contains("\"changed\":true")
+        let preview = said(0, "connect", access("a-very-secret-token"), "")
+        answers.push(preview.clone())
+        answers.push(said(0, "connect", access("a-very-secret-token"), std.json.decode<ChangeAnswer>(preview)?.confirm))
+        assert answers[3].contains("\"changed\":true")
+        answers.push(said(1000, "secret", "{\"app\":\"site\",\"name\":\"login\",\"namespace\":\"web\",\"keys\":[\"password\"]}", ""))
+        for tool in ["status", "apps", "diff", "doctor", "sync"] { answers.push(said(1000, tool, "", "")) }
+        answers.push(said(1000, "report", "{\"with_names\":true}", ""))
+        answers.push(std.sys.Fs.read_text("/data/changes.log")?)
+        let own = std.sys.Fs.read_text("/data/$AGE_KEY_FILE")?.trim().split("\n")
+        assert own.len() == 2
+        for a in answers {
+            for hidden in [private.clone(), "a-very-secret-token", own[0].clone(), own[1].clone(), "stringData"] { assert !std.text.upper(a).contains(std.text.upper(hidden)) }
+        }
+    }
+}
+
+test "a made secret holds new random values, and only for names that cannot break out" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Null, std.sys.Random.Live, std.sys.SystemProcess, Log.Files("/data"), Hub.Live, Manage.Server(PLACE) } {
+        std.sys.Fs.make_dir_all("/data")?
+        let args: str = "{\"app\":\"site\",\"name\":\"login\",\"namespace\":\"web\",\"keys\":[\"password\",\"other\"]}"
+        assert as_user(1000, "secret", args, "")?.code == "KEY_MISSING"
+        assert as_user(0, "recovery-key", "{\"public\":\"${new_key()?.1}\"}", "")?.changed
+        let one = std.json.decode<SecretFile>(said(1000, "secret", args, ""))?
+        let two = std.json.decode<SecretFile>(said(1000, "secret", args, ""))?
+        assert one.file == "apps/site/login.age" && one.encrypted_for.len() == 2
+        let parts = read_yaml(open_secret("/data", std.bytes.of_str(one.text))?)?
+        let other = read_yaml(open_secret("/data", std.bytes.of_str(two.text))?)?
+        let password = text_in(parts[0].value, ["stringData", "password"])
+        assert parts.len() == 1 && password.len() == 48 && password != text_in(parts[0].value, ["stringData", "other"]) && password != text_in(other[0].value, ["stringData", "password"])
+        assert text_in(parts[0].value, ["metadata", "namespace"]) == "web" && text_in(parts[0].value, ["kind"]) == "Secret"
+        for bad in ["{\"app\":\"../x\",\"name\":\"a\",\"namespace\":\"web\",\"keys\":[\"a\"]}", "{\"app\":\"x\",\"name\":\"a/../../b\",\"namespace\":\"web\",\"keys\":[\"a\"]}", "{\"app\":\"x\",\"name\":\"a\",\"namespace\":\"web\\nkind: X\",\"keys\":[\"a\"]}", "{\"app\":\"x\",\"name\":\"a\",\"namespace\":\"web\",\"keys\":[\"a\\n---\"]}", "{\"app\":\"x\",\"name\":\"a\",\"namespace\":\"web\",\"keys\":[]}", "{\"app\":\"x\",\"name\":\"a\",\"namespace\":\"web\",\"keys\":[\"a\",\"a\"]}"] { assert as_user(1000, "secret", bad, "")?.code == "WRONG_USE" }
+    }
+}
+
+test "damaged files are put aside and not thrown away" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Null, std.sys.Random.Live, std.sys.SystemProcess, Log.Files("/data"), Hub.Live, Manage.Server(PLACE) } {
+        std.sys.Fs.make_dir_all("/data")?
+        for file in [OWN_FILE, WISHES_FILE] { std.sys.write_text("/data/$file", "broken $file")? }
+        assert confirmed(1000, "doctor", "{\"repair\":true}")?.changed
+        assert !std.sys.Fs.exists("/data/$OWN_FILE")? && !std.sys.Fs.exists("/data/$WISHES_FILE")?
+        let kept = std.sys.Fs.list("/data")?.filter({ e => e.name.contains(".damaged-") })
+        assert kept.len() == 2 && std.sys.Fs.read_text("/data/${kept[0].name}")?.starts_with("broken")
+        let again = confirmed(1000, "doctor", "{\"repair\":true}")?
+        assert again.ok && !again.changed
+    }
+}
+
+test "text from others cannot control the terminal" {
+    let status = StatusReport { v: 1, ok: true, version: "1", running_seconds: 1, healthy: false, repository: NASTY, branch: NASTY, newest_commit: COMMIT, running_commit: COMMIT, held: false, branch_read: "", cluster_compared: "", cluster: "connected", apps_healthy: 0, apps: 1, waiting: [WaitingReport { number: 1, why: NASTY, commit: COMMIT, does: [NASTY], more: 0, loses: [], next: [] }], change_limit: 10, secret_keys: [], faults: [Fault { code: "X", cause: NASTY, about: NASTY, next: [] }] }
+    let change = ChangeReport { object: NASTY, app: "site", does: "change", file: "", line: 0, differences: [Difference { at: NASTY, before: NASTY, after: NASTY }], changed_by: NASTY, note: "", waits: false }
+    let texts = [status_text(status), diff_text(DiffReport { v: 1, ok: true, newest_commit: "", running_commit: "", changes: [change], more: 0 }), apps_text(AppList { v: 1, ok: true, apps: [AppState { app: "site", state: "healthy", commit: COMMIT, why: NASTY, objects: 1 }] }), explain_text(Explanation { v: 1, ok: true, about: NASTY, kind: "commit", cause: NASTY, message: NASTY, details: [NASTY] }), change_text(ChangeAnswer { v: 1, ok: true, effects: .Some(Effects { action: "hold", target: "", lines: [NASTY] }) }, DEFAULT_SOCKET)]
+    for text in texts {
+        for c in std.bytes.of_str(text) { assert c >= 32 && c < 127 || c == '\n' }
+        for line in text.lines() { assert !line.starts_with("root#") }
+    }
+}

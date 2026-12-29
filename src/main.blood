@@ -8,8 +8,10 @@ pub fn version_json() -> str {
 }
 
 /// Runs the command given on the command line. Exit status 2 means that it was refused.
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random } fails { std.sys.IoError } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Tty, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random } fails { std.sys.IoError } {
     let args = std.os.args()
+    // Only answers of the protocol may be on its standard output.
+    if args.len() > 0 && args[0] == "mcp" { return serve_agent(args.view_of()[1..]) }
     let (status, text): (u8, str) = if args.len() > 0 && args[0] == "serve" {
         provide { std.tasks.PoolTasks } { run_serve(args.view_of()[1..], false) }
     } else { run_main(args) }
@@ -17,9 +19,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys
     status
 }
 
-fn run_main(args: Vec<str>) -> (u8, str) {
+fn run_main(args: Vec<str>) -> (u8, str) needs { std.sys.Process, std.sys.Stdio, std.sys.Tty, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
     if args.len() == 1 && args[0] == "version" { return (0, version_json()) }
+    if args.len() > 0 && args[0] != "version" { return run_command(args[0], args.view_of()[1..]) }
     wrong_use()
 }
 
-fn wrong_use() -> (u8, str) { (2, failure("WRONG_USE", "Use: rosarium COMMAND, such as version, or rosarium serve [--data DIR]", Step { action: "version", needs: "read" })) }
+fn wrong_use() -> (u8, str) { (2, failure("WRONG_USE", "Use: rosarium COMMAND, such as status, or rosarium serve [--data DIR] [--socket PATH]", Step { action: "version", needs: "read" })) }

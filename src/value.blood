@@ -170,7 +170,7 @@ fn with_member(v: std.json.Value, key: str, value: Option<std.json.Value>) -> st
 }
 
 /// One value that differs. A place without a value has the text `nothing`.
-@derive(std.Eq, std.Json, std.Show)
+@derive(std.Eq, std.Json, std.JsonSchema, std.Show)
 pub struct Difference { at: str, before: str, after: str }
 
 /// How many differences of one object are kept, and how much of each value.
@@ -243,3 +243,19 @@ fn shorten(text: str, max: u64) -> str {
 }
 
 fn sha256_hex(data: [u8]) -> str { std.enc.hex_str(std.crypto.sha256(data)) }
+
+/// Text from outside in quotes, so that it cannot control the terminal.
+fn quoted(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    std.json.push_str_with(mut out, text, std.json.PutStrOptions { escape_del: true, escape_non_ascii: true })
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Writes text so that a shell takes it as one word.
+fn shell_word(text: str) -> str {
+    for b in std.bytes.of_str(text) {
+        let is_plain = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || "/._-:@".contains(std.text.from_utf8_lossy([b]))
+        if !is_plain { return "'${text.replace("'", "'\\''")}'" }
+    }
+    text.clone()
+}

@@ -10,8 +10,8 @@ pub fn run_age_check(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, st
         match args[0] {
             "open" => how_it_ended(std.sys.Fs.read(last)?, args[1])?,
             "seal" => seal_secret(std.sys.Fs.read_text(last)?, args.slice(1, args.len() - 1))?,
-            "recovery" => { save_recovery(args[1], last)?; "ok\n" }
-            "restore" => { restore_recovery(args[1], last)?; "ok\n" }
+            "recovery" => save_all(save_recovery(args[1], last)?)?
+            "restore" => save_all(restore_recovery(args[1], last)?)?
             "make" => seal_secret(std.sys.Fs.read_text(last)?, public_keys(args[1])?)?,
             "read" => "success ${sha256_hex(std.bytes.of_str(open_secret(args[1], std.sys.Fs.read(last)?)?))}\n",
             _ => return 2,
@@ -37,4 +37,9 @@ priv fn how_it_ended(file: [u8], key: str) -> str fails { Closed } {
         .Err(AgeError.Payload) => "payload failure\n",
         .Err(AgeError.Armor) => "armor failure\n",
     }
+}
+
+priv fn save_all(writes: Vec<FileWrite>) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    for w in writes { write_one(w)? }
+    "ok\n"
 }

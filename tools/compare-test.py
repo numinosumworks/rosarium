@@ -152,13 +152,14 @@ check("a change by hand is shown and put back", actions(seen) == [("Change", "Co
 
 # Rule L8: other works write the status and fields of their own, and Rosarium leaves them alone.
 by_program("Service", "site", ("metadata", "annotations", "vas-note"), "of another program")
-by_program("Service", "site", ("status", "loadBalancer", "ingress"), [{"ip": "192.0.2.7"}])
+CONDITION = {"type": "Ready", "status": "True", "reason": "Vas", "message": "", "lastTransitionTime": "2026-12-29T00:00:00Z"}
+by_program("Service", "site", ("status", "conditions"), [CONDITION])
 seen = rosarium("apply")
 found = get("Service", "site")
-check("the status and the fields of another program stay", actions(seen) == [] and found["metadata"]["annotations"]["vas-note"] == "of another program" and found["status"]["loadBalancer"]["ingress"][0]["ip"] == "192.0.2.7", (seen, found))
-folder(site=program("site") + SERVICE.rstrip("-\n") + "\nstatus: {loadBalancer: {ingress: [{ip: 192.0.2.99}]}}\n---\n" + config("site") + SPACE, other=config("other"))
+check("the status and the fields of another program stay", actions(seen) == [] and found["metadata"]["annotations"]["vas-note"] == "of another program" and found["status"]["conditions"][0]["reason"] == "Vas", (seen, found))
+folder(site=program("site") + SERVICE.rstrip("-\n") + "\nstatus: {conditions: [{type: Ready, status: \"False\", reason: File, message: \"\", lastTransitionTime: \"2026-12-29T00:00:00Z\"}]}\n---\n" + config("site") + SPACE, other=config("other"))
 seen = rosarium("apply")
-check("a status in a file is never applied", actions(seen) == [] and get("Service", "site")["status"]["loadBalancer"]["ingress"][0]["ip"] == "192.0.2.7", seen)
+check("a status in a file is never applied", actions(seen) == [] and get("Service", "site")["status"]["conditions"][0]["reason"] == "Vas", seen)
 folder(site=program("site") + SERVICE + config("site") + SPACE, other=config("other"))
 
 edit("ConfigMap", "site", ("data", "extra"), "added by hand")
