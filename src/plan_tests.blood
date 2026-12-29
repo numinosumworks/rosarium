@@ -1,0 +1,50 @@
+namespace rosarium
+
+priv fn json(text: str) -> std.json.Value fails { std.json.Bad } { std.json.Value.parse(text)? }
+
+priv fn seen(uid: str, created: str, manager: str) -> std.json.Value fails { std.json.Bad } {
+    json("{\"metadata\":{\"uid\":\"$uid\",\"creationTimestamp\":\"$created\",\"labels\":{\"$APP_LABEL\":\"x\"},\"managedFields\":[{\"manager\":\"$manager\",\"operation\":\"Apply\",\"fieldsV1\":{}}]}}")?
+}
+
+const A: Id = Id { group: "", kind: "ConfigMap", space: "web", name: "a" }
+
+test "only the number in the list and the cluster together make an object Rosarium's own" {
+    let owned = Owned { id: A.clone(), version: "v1", app: "x", uid: "1" }
+    assert is_own(owned, seen("1", "2026-12-29T10:00:00Z", MANAGER)?)
+    assert !is_own(owned, seen("2", "2026-12-29T10:00:00Z", MANAGER)?)
+    assert !is_own(owned, seen("1", "2026-12-29T10:00:00Z", "kubectl")?)
+}
+
+test "after a crash, only an object that is newer than the plan to make it is Rosarium's own" {
+    let owned = Owned { id: A.clone(), version: "v1", app: "x", since: seconds_of("2026-12-29T10:00:00Z") }
+    assert is_own(owned, seen("1", "2026-12-29T10:00:00Z", MANAGER)?)
+    assert !is_own(owned, seen("1", "2026-12-29T09:59:50Z", MANAGER)?)
+    assert !is_own(owned, seen("1", "2026-12-29T10:00:05Z", "kubectl")?)
+    assert !is_own(owned, seen("1", "not a time", MANAGER)?)
+}
+
+test "a hidden difference has no value and no name of one" {
+    let all = [Difference { at: "data.password", before: "hunter2", after: "x" }, Difference { at: "data.other", before: "nothing", after: "y" }, Difference { at: "metadata.labels.a", before: "1", after: "2" }]
+    assert hide(all).map({ d => "${d.at} ${d.before} ${d.after}" }) == ["data hidden hidden", "metadata hidden hidden"]
+}
+
+test "the list of own objects survives, and a damaged one is a fault" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/data")?
+        assert read_own("/data")? == []
+        let own = [Owned { id: A.clone(), version: "v1", app: "x", uid: "1" }]
+        provide { OwnList.File("/data") } { OwnList.save(own)? }
+        assert read_own("/data")? == own
+        for text in ["", "{", "{\"v\":2,\"objects\":[]}", "{\"v\":1,\"objects\":[],\"more\":1}"] {
+            std.sys.write_text("/data/$OWN_FILE", text)?
+            assert (try read_own("/data")).is_err()
+        }
+    }
+}
+
+test "a refusal for a secret repeats nothing of it" {
+    let body = json(r#"{"message":"data.password: Invalid value: \"hunter2\"","details":{"causes":[{"field":"data[hunter2]","message":"hunter2"},{"field":"spec.x"}]}}"#)?
+    assert refusal_of(422, body, true) == "the cluster refuses these fields: data, spec.x"
+    assert refusal_of(422, body, false).contains("hunter2")
+    assert !refusal_of(500, json(r#"{"message":"expected string, got hunter2"}"#)?, true).contains("hunter2")
+}

@@ -1,0 +1,28 @@
+namespace rosarium
+
+const OWN_FILE: str = "owned.json"
+
+/// The list of own objects cannot be read. Without it, nothing may be changed.
+@derive(std.Eq, std.Show)
+pub struct Lost { path: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct OwnText { v: u64, objects: Vec<Owned> }
+
+pub layer OwnList.File(data: str): OwnList needs { std.sys.Fs } {
+    fn save(own: Vec<Owned>) fails { std.sys.IoError } {
+        std.sys.Fs.write_durable("$data/$OWN_FILE", std.bytes.of_str(std.json.encode(OwnText { v: 1, objects: own.clone() })), .Stable)?
+    }
+}
+
+/// Reads the list of own objects. A missing file is an empty list, and a damaged one is a fault.
+fn read_own(data: str) -> Vec<Owned> needs { std.sys.Fs } fails { Lost } {
+    let path = "$data/$OWN_FILE"
+    try {
+        if !std.sys.Fs.exists(path)? { return [] }
+        let text = std.json.decode<OwnText>(std.sys.Fs.read_text(path)?)?
+        if text.v != 1 { fail Lost { path } }
+        text.objects
+    } catch { std.sys.IoError { .. } | std.Malformed { .. } | std.json.Bad { .. } => fail Lost { path }, Lost { path } => fail Lost { path } }
+}

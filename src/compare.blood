@@ -1,0 +1,36 @@
+namespace rosarium
+
+@derive(std.Json)
+struct CompareAnswer { code: str = "", why: str = "", changes: Vec<Change> = [], own: u64 = 0 }
+
+/// Compares a folder with the cluster, for the tests in `tools/`.
+/// Runs with `ACCESS_FILE FOLDER DATA`, and with `apply` it also changes the cluster.
+pub fn run_compare(args: Vec<str>) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    if args.len() < 3 { return 2 }
+    let answer = try {
+        let access = std.json.decode<Access>(std.sys.Fs.read_text(args[0])?)?
+        let files: Vec<Source> = []
+        read_folder(args[1], "", mut files)?
+        provide { ClusterRoots(access.ca.clone()), http.DnsLookup, http.Client.Reactor(http.ClientReactorConfig { allow_private_ips: true, max_idle_per_host: 1, max_idle_total: 1 }) } { provide { Cluster.Live(access), OwnList.File(args[2]) } {
+            let found = compare_all(read_objects(files)?, read_own(args[2])?)?
+            if args.len() == 4 { for c in found.changes { apply_change(c, found.objects, mut found.kinds, mut found.own)? } }
+            CompareAnswer { changes: found.changes.clone(), own: found.own.len() }
+        } }
+    } catch {
+        Unreachable { why } => CompareAnswer { code: "CLUSTER_UNREACHABLE", why }
+        Invalid { file, line, why } => CompareAnswer { code: "FILE_INVALID", why: "$file:$line: $why" }
+        NotDone { code, why } => CompareAnswer { code, why }
+        Lost { path } => CompareAnswer { code: "LOST", why: path }
+        std.sys.IoError { path, .. } => CompareAnswer { code: "IO", why: path }
+        std.Malformed { .. } | std.json.Bad { .. } => CompareAnswer { code: "MALFORMED" }
+    }
+    std.sys.Stdio.write_out("${std.json.encode(answer)}\n") ?? ()
+    if answer.code == "" { 0 } else { 1 }
+}
+
+priv fn read_folder(root: str, inner: str, mut files: Vec<Source>) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    for e in std.sys.Fs.list("$root/$inner")? {
+        let path = if inner == "" { e.name.clone() } else { "$inner/${e.name}" }
+        if e.kind is .Dir { read_folder(root, path, mut files)? } else { files.push(Source { path, text: std.sys.Fs.read_text("$root/$inner/${e.name}")? }) }
+    }
+}

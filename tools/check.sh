@@ -10,3 +10,5 @@ blood check
 blood lint
 blood test
 blood build rosarium.main -o target/rosarium
+blood build rosarium.compare.main -o target/compare
+python3 tools/compare-test.py target/compare
