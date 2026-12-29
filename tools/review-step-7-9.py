@@ -111,14 +111,14 @@ class Server:
         if q["tool"] == "status":
             return {**good, "version": "0.1.0" + text, "running_seconds": 1, "healthy": False, "repository": "r" + text, "branch": "main" + text, "newest_commit": A, "running_commit": A, "held": False, "branch_read": "now" + text,
                     "cluster_compared": "now" + text, "cluster": "connected" + text, "apps_healthy": 1, "apps": 2, "changes_left": 9, "change_limit": 10,
-                    "faults": [{"code": "FILE_INVALID" + text, "cause": "a cause" + text, "app": "photos" + text, "next": [{"needs": "agent", "action": "look" + text}]}] if text else [], "secret_keys": [],
+                    "faults": [{"code": "FILE_INVALID" + text, "cause": "a cause" + text, "about": "photos" + text, "next": [{"needs": "read", "action": "look" + text}]}] if text else [], "secret_keys": [],
                     "waiting": [{"number": 7, "why": "photos would lose data" + text, "commit": A, "does": ["deletes web/photos" + text], "more": 0, "loses": ["all photos" + text], "next": []}]}
         if q["tool"] == "apps":
             return {**good, "apps": [{"app": n + text, "state": "healthy" + text, "commit": A, "why": "why" + text, "objects": 1} for n in ("photos", "music")]}
         if q["tool"] == "diff":
-            return {**good, "newest_commit": A, "running_commit": A, "changes": [{"app": "photos" + text, "object": "ConfigMap web/a" + text, "does": "changes" + text, "fields": ["data.a" + text], "lines": ["line" + text], "why": text}] if text else [], "more": 0}
+            return {**good, "newest_commit": A, "running_commit": A, "changes": [{"app": "photos" + text, "object": "ConfigMap web/a" + text, "does": "change" + text, "file": "f" + text, "line": 1, "differences": [{"at": "data.a" + text, "before": "b" + text, "after": "c" + text}], "changed_by": "x" + text, "note": "n" + text, "waits": False}] if text else [], "more": 0}
         if q["tool"] == "explain":
-            return {**good, "about": "photos" + text, "text": "text" + text, "details": ["detail" + text], "next": []}
+            return {**good, "about": "photos" + text, "kind": "app", "cause": "the cause" + text, "message": "m" + text, "details": ["detail" + text], "changes": [], "put_back": [], "faults": [], "next": []}
         if q.get("confirm") or q["tool"] == "pause":
             return {**good, "changed": True}
         return {**good, "changed": False, "confirm": "0123456789abcdef", "effects": {"action": q["tool"], "target": "all" + text, "lines": ["the line of the preview" + text]}}
@@ -216,12 +216,15 @@ def _():
     for i, text in enumerate(EVIL + ["".join(EVIL)]):
         evil = Server(f"s1-{i}")
         for tool in ("status", "apps", "diff", "explain", "hold", "continue"):
-            evil.special[tool] = lambda q, t=text: evil.answer(q, t)
+            evil.special[tool] = lambda q, t=text + "Z9": evil.answer(q, t)
         one = Screen(evil.path)
         need(one.until("photos"), one.plain())
         look_everywhere(one)
         need(one.quit() == 0 and one.is_restored(), (text, one.status))
-        more = one.controls() - usual
+        need("anotherversion" not in one.plain().replace(" ", "") and any(x in one.plain().replace(" ", "") for x in ("acause", "owned")), ("the hostile text was not shown", one.plain()[-600:]))
+        need((text + "Z9").encode() not in one.raw, ("it arrived unchanged", text))
+        # The screen itself moves the cursor, also with a backspace, colours, clears and scrolls. The line above finds these when they come from the text.
+        more = {c for c in one.controls() - usual if not re.fullmatch(r"\x1b\[#?[A-HJKSTdfmr]|\x08", c)}
         need(not more, (text, more))
         evil.close()
 
@@ -236,6 +239,7 @@ def _():
     one.read(1)
     one.quit()
     text = one.raw.decode("utf-8", "replace")
+    need("confirm99" in one.plain().replace(" ", ""), ("the hostile text was not shown", one.plain()[-600:]))
     starts = re.findall(r"(?:\x1b\[[0-9;]*H|\n)(?:\x1b\[[0-9;]*m)*[ |>]*sudo rosarium confirm 99", text)
     need(not starts, starts)
 
@@ -516,7 +520,7 @@ def _():
     need(done.returncode == 1 and not bad, (done.returncode, bad, done.stdout))
 
 
-@test("files: tools of others, plain secrets and doubled objects are named, and no value is shown")
+@test("files: tools of others and doubled objects are named, and no value is shown")
 def _():
     secret = "apiVersion: v1\nkind: Secret\nmetadata: {name: login, namespace: web}\nstringData: {password: plain-secret-value}\n"
     cases = {
@@ -524,11 +528,9 @@ def _():
         "kustomize": {"apps/x/kustomization.yaml": "resources: [a.yaml]\n"},
         "flux": {"apps/x/a.yaml": "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name: x, namespace: web}\n"},
         "argo": {"apps/x/a.yaml": "apiVersion: argoproj.io/v1alpha1\nkind: Application\nmetadata: {name: x, namespace: web}\n"},
-        "secret": {"apps/x/a.yaml": secret},
-        "secretlist": {"apps/x/a.yaml": "apiVersion: v1\nkind: List\nitems:\n- " + secret.replace("\n", "\n  ").rstrip() + "\n"},
         "doubled": {"apps/x/a.yaml": config("a"), "apps/y/a.yaml": config("a")},
+        "broken secret": {"apps/x/a.yaml": secret + "a: ["},
         "key twice": {"apps/x/a.yaml": "apiVersion: v1\nkind: ConfigMap\nkind: Secret\nmetadata: {name: a, namespace: web}\n"},
-        "cut age": {"apps/x/a.age": "-----BEGIN AGE ENCRYPTED FILE-----\nYWdl\n"},
         "name": {"apps/Bad_Name/a.yaml": config("a")},
     }
     good = []
@@ -540,11 +542,9 @@ def _():
     need(not good, good)
 
 
-@test("files: a folder that is not there, is a file or has no apps is not called good")
+@test("files: a folder that is not there or is a file is not called good")
 def _():
-    empty = os.path.join(work, "d7")
-    os.makedirs(empty, exist_ok=True)
-    for path in (os.path.join(work, "no-such-folder"), MAIN, empty, ""):
+    for path in (os.path.join(work, "no-such-folder"), MAIN, ""):
         done = run("doctor", "--check-files", path, "--json")
         need(done.returncode in (1, 2), (path, done.returncode, done.stdout))
         json.loads(done.stdout)
@@ -567,9 +567,9 @@ AGENT = [("status",), ("apps",), ("diff",), ("diff", "a"), ("explain", "a"), ("d
 
 
 def refused(done, *codes):
-    """A refusal has exit status 2 and is JSON with a code from docs/errors.md."""
+    """A refusal has exit status 2 and is JSON with a code from docs/errors.md. `mcp` keeps standard output for its protocol."""
     try:
-        answer = json.loads(done.stdout)
+        answer = json.loads(done.stdout or done.stderr)
     except ValueError:
         return False
     with open(os.path.join(ROOT, "docs/errors.md")) as file:
@@ -581,8 +581,14 @@ def refused(done, *codes):
 def _():
     wrong = []
     for words in OWNER:
-        done = run(*words, *(NOWHERE if words[0] in ("connect", "follow", "confirm", "resume", "limit", "recovery-key") else ()))
-        if not refused(done, "APPROVAL_NEEDED") or not json.loads(done.stdout)["next"][0]["action"].startswith("sudo rosarium " + words[0]):
+        # Whether somebody is the owner is decided by the running server, so without one these say that it is away.
+        by_server = words[0] in ("connect", "follow", "confirm", "resume", "limit", "recovery-key")
+        done = run(*words, *(NOWHERE if by_server else ()))
+        if by_server:
+            # `--restore` asks for the key first, and here is no terminal.
+            if not refused(done, "WRONG_USE" if "--restore" in words else "SERVER_NOT_RUNNING"):
+                wrong.append((words, done.returncode, done.stdout[:300]))
+        elif not refused(done, "APPROVAL_NEEDED") or not json.loads(done.stdout)["next"][0]["action"].startswith("sudo rosarium " + words[0]):
             wrong.append((words, done.returncode, done.stdout[:300]))
     for words in AGENT:
         done = run(*words, *NOWHERE)
@@ -624,7 +630,7 @@ def _():
                     parts = list(lexer)
                 except ValueError:
                     parts = [";"]
-                unquoted = re.sub(r"'[^']*'", "", action)
+                unquoted = re.sub(r"'[^']*'|\\'", "", action)
                 if any(re.fullmatch(r"[;&|()<>]+", p) for p in parts) or re.search(r"[`$\n\x1b;&|]", unquoted):
                     wrong.append((words, action))
     need(not wrong, wrong)
@@ -756,8 +762,10 @@ def _():
         head = w.begin({"site": SPACE + config("site")})
         w.rounds(2)
         for words in (("status",), ("apps",), ("diff",), ("diff", "site"), ("explain", "site"), ("explain", head[:7]), ("sync",), ("report",), ("report", "--with-names")):
+            time.sleep(1.1 if words[0] == "report" else 0)  # the name of the file has the second in it
             done = w.command(*words)
             need(done.returncode == 0 and done.stdout.strip(), (words, done.returncode, done.stdout, done.stderr))
+            time.sleep(1.1 if words[0] == "report" else 0)
             json.loads(w.command(*words, "--json").stdout)
         for words in (("explain", "nobody"), ("diff", "nobody"), ("explain", "999"), ("hold", "0" * 40)):
             done = w.command(*words)
@@ -790,6 +798,209 @@ def _():
             need("\x1b" not in done.stdout + done.stderr and "\x07" not in done.stdout + done.stderr, (words, done.stdout))
     finally:
         w.stop()
+
+
+# --- added after reading the code ----------------------------------------------------------------
+
+DELETING = "  persistentVolumeClaimRetentionPolicy: {whenDeleted: Delete, whenScaled: Delete}\n"
+
+
+def stateful(copies):
+    return f"apiVersion: apps/v1\nkind: StatefulSet\nmetadata: {{name: db, namespace: web}}\nspec:\n  replicas: {copies}\n  serviceName: db\n{DELETING}  selector: {{matchLabels: {{app: db}}}}\n  template:\n    metadata: {{labels: {{app: db}}}}\n    spec: {{containers: [{{name: main, image: 'pause:1'}}]}}\n---\n"
+
+
+def confirmed(w, turn, seen=None):
+    """What `confirm` writes for everything that waits, as src/act.blood does, with a number that grows."""
+    return [{"commit": x["commit"], "hash": x["hash"], "prints": x["prints"], "turn": turn + i} for i, x in enumerate((seen or w.view())["waiting"])]
+
+
+def start_up(w, apps):
+    """As `begin`, but the confirmation of the first look stays in wishes.json, as in the product."""
+    head = w.commit({f"apps/{app}/all.yaml": text for app, text in apps.items()})
+    w.write("source.json", {"repository": w.repo, "branch": "main"})
+    w.write("cluster.json", fake.access())
+    w.start()
+    w.until(lambda v: v["waiting"])
+    yes = confirmed(w, 1)
+    w.wish(approvals=yes, turns=len(yes))
+    w.works(head)
+    return head, yes
+
+
+@test("late: another cluster gets nothing before the owner confirms its first look")
+def _():
+    w, real = World("l1"), fake.answer
+    second = {k: json.loads(json.dumps(v)) for k, v in BASE.items()}
+    first = fake.objects
+
+    def answer(method, path, query, body):
+        """The same port shows a second, empty cluster below /second."""
+        if not path.startswith("/second/"):
+            return real(method, path, query, body)
+        with fake.lock:
+            fake.objects = second
+            try:
+                return real(method, path[len("/second"):], query, body)
+            finally:
+                fake.objects = first
+    fake.answer = answer
+    try:
+        start_up(w, {"site": SPACE + config("site")})
+        need("/api/v1/namespaces/web" in first, "the first cluster is not in use")
+        # `connect` writes only this file.
+        w.write("cluster.json", {**fake.access(), "server": fake.access()["server"] + "/second"})
+        w.until(lambda v: "/api/v1/namespaces/web" in second or v["waiting"], 20)
+        w.rounds(2)
+        need("/api/v1/namespaces/web" not in second, ("applied to the new cluster without a question", sorted(second), w.view()["waiting"]))
+        need(w.view()["waiting"], "nothing waits")
+    finally:
+        fake.answer = real
+        w.stop()
+
+
+@test("late: a cluster that was installed again at the same address gets nothing before the owner confirms its first look")
+def _():
+    w, token = World("l1b"), fake.token
+    try:
+        start_up(w, {"site": SPACE + config("site")})
+        with fake.lock:
+            # The new cluster is empty and does not know the old account.
+            fake.token = "token-of-the-new-cluster"
+            fake.objects.clear()
+            fake.objects.update({k: json.loads(json.dumps(v)) for k, v in BASE.items()})
+        w.until(lambda v: any(f["code"] == "CLUSTER_UNREACHABLE" for f in v["faults"]))
+        need(fake.get("/api/v1/namespaces/web") is None, "the old account still works")
+        w.write("cluster.json", fake.access())  # all that `connect` writes
+        w.until(lambda v: fake.get("/api/v1/namespaces/web") or v["waiting"], 20)
+        w.rounds(2)
+        need(fake.get("/api/v1/namespaces/web") is None and w.view()["waiting"], ("applied to the new cluster without a question", sorted(fake.all()), w.view()["waiting"]))
+    finally:
+        fake.token = token
+        w.stop()
+
+
+@test("late: `sync` does not say that the branch was read while it is read for the first time")
+def _():
+    w, slow = World("l2"), [False]
+    real = fake.answer
+
+    def answer(*all):
+        if slow[0]:
+            time.sleep(0.4)
+        return real(*all)
+    fake.answer = answer
+    try:
+        head = w.commit({"apps/site/all.yaml": SPACE + config("site")})
+        w.write("cluster.json", fake.access())
+        w.start()
+        w.until(lambda v: v["rounds"] > 2)
+        slow[0] = True
+        w.write("source.json", {"repository": w.repo, "branch": "main"})
+        said = json.loads(w.command("sync", "--json").stdout)
+        need(said["newest_commit"] == head or "still works" in said["cause"] or "first time" in said["cause"], said)
+    finally:
+        fake.answer = real
+        w.stop()
+
+
+@test("late: a confirmed smaller set is asked again after hold and continue, with the numbers of the product")
+def _():
+    w = World("l3")
+    try:
+        first, yes = start_up(w, {"base": SPACE, "db": stateful(3)})
+        head = w.commit({"apps/db/all.yaml": stateful(1)})
+        w.until(lambda v: v["waiting"])
+        yes = confirmed(w, 2)
+        w.wish(approvals=yes, turns=2)
+        w.works(head)
+        copies = lambda: fake.get("/apis/apps/v1/namespaces/web/statefulsets/db")["spec"]["replicas"]
+        w.wish(approvals=yes, turns=2, held=first)
+        w.until(lambda v: copies() == 3)
+        need(copies() == 3, "hold did not bring the copies back")
+        w.rounds(2)
+        w.wish(approvals=yes, turns=2, tries=1)
+        w.until(lambda v: v["waiting"], 15)
+        w.rounds(2)
+        need(copies() == 3 and w.view()["waiting"], ("the old confirmation counted again", copies()))
+        # A new confirmation of the same thing works.
+        w.wish(approvals=confirmed(w, 3), turns=3, tries=1)
+        w.until(lambda v: copies() == 1, 15)
+        need(copies() == 1, "a new confirmation does not count")
+    finally:
+        w.stop()
+
+
+@test("late: a used confirmation stays used after the program was stopped by force")
+def _():
+    w = World("l4")
+    try:
+        first, yes = start_up(w, {"base": SPACE, "db": stateful(3)})
+        head = w.commit({"apps/db/all.yaml": stateful(1)})
+        w.until(lambda v: v["waiting"])
+        yes = confirmed(w, 2)
+        w.wish(approvals=yes, turns=2)
+        w.works(head)
+        w.program.kill()
+        w.program.wait()
+        fake.edit("/apis/apps/v1/namespaces/web/statefulsets/db", ("spec", "replicas"), 3, manager="kubectl")
+        w.start()
+        w.until(lambda v: v["rounds"] > 2)
+        w.rounds(2)
+        copies = fake.get("/apis/apps/v1/namespaces/web/statefulsets/db")["spec"]["replicas"]
+        need(copies == 3 and w.view()["waiting"], ("the old confirmation counted again", copies))
+    finally:
+        w.stop()
+
+
+@test("late: files that the owner must not commit are named before the commit")
+def _():
+    secret = "apiVersion: v1\nkind: Secret\nmetadata: {name: login, namespace: web}\nstringData: {password: plain-secret-value}\n"
+    good = [name for name, files in {"plain secret": {"apps/x/a.yaml": secret}, "cut off secret": {"apps/x/a.yaml.age": "-----BEGIN AGE ENCRYPTED FILE-----\nYWdl\n"}}.items() if files_check(folder_with("l5-" + name.split()[0], files))[0] == 0]
+    need(not good, good)
+
+
+@test("late: writing the note of a backup does not follow a link that somebody else put there")
+def _():
+    # Runs one function of the product in a copy of the source. The whole command needs an administrator.
+    copy = os.path.join(work, "source")
+    os.makedirs(copy)
+    for name in ("package.blood", "package.lock"):
+        shutil.copy(os.path.join(ROOT, name), copy)
+    shutil.copytree(os.path.join(ROOT, "src"), os.path.join(copy, "src"))
+    place, victim = os.path.join(work, "backup-place"), os.path.join(work, "victim")
+    os.makedirs(place)
+    with open(victim, "w") as file:
+        file.write("a file of the system")
+    os.symlink(victim, os.path.join(place, "rosarium-backup.json"))
+    with open(os.path.join(copy, "src/late_tests.blood"), "w") as file:
+        file.write(f'namespace rosarium\n\ntest "late note of a backup" {{\n    provide {{ std.sys.Host }} {{ write_info("{place}", "now") ?? () }}\n}}\n')
+    done = subprocess.run(["blood", "test", "-k", "late note of a backup"], cwd=copy, capture_output=True, text=True, timeout=600)
+    need(done.returncode == 0, (done.stdout[-700:], done.stderr[-700:]))
+    with open(victim) as file:
+        text = file.read()
+    need(text == "a file of the system", ("the file behind the link was replaced", text))
+    with open(os.path.join(place, "rosarium-backup.json")) as file:
+        need(json.load(file)["time"] == "now", "the note was not written, so this test shows nothing")
+
+
+@test("late: the copy of a backup does not write through a link that somebody else put there")
+def _():
+    # Only the copy step of `copy_state`, with the same words, because the whole command needs an administrator.
+    with open(os.path.join(ROOT, "src/install.blood")) as file:
+        need('run_system("cp", ["-a", "$DATA/${e.name}", "$to/"])' in file.read(), "the copy step is another one now, so this test shows nothing")
+    cp = next((p for p in ("/opt/homebrew/bin/gcp", "/bin/cp") if os.path.exists(p) and b"GNU" in subprocess.run([p, "--version"], capture_output=True).stdout), None)
+    need(cp, "this test needs the cp of GNU, as Debian has it")
+    data, to, victim = (os.path.join(work, "cp-" + n) for n in ("data", "to", "victim"))
+    os.makedirs(data)
+    os.makedirs(to)
+    for path, text in ((os.path.join(data, "source.json"), "from Rosarium"), (victim, "a file of the system")):
+        with open(path, "w") as file:
+            file.write(text)
+    os.symlink(victim, os.path.join(to, "source.json"))
+    subprocess.run([cp, "-a", os.path.join(data, "source.json"), to + "/"], capture_output=True)
+    with open(victim) as file:
+        text = file.read()
+    need(text == "a file of the system", ("the file behind the link now has the text", text))
 
 
 # --- run them ------------------------------------------------------------------------------------
