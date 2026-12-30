@@ -12,7 +12,7 @@ pub fn run_compare(args: Vec<str>) -> u8 needs { std.tasks.Tasks, std.sys.Fs, st
         let access = std.json.decode<Access>(std.sys.Fs.read_text(args[0])?)?
         let files: Vec<Source> = []
         read_folder(args[1], "", mut files)?
-        provide { ClusterRoots(access.ca.clone()), http.DnsLookup, http.Client.Reactor(http.ClientReactorConfig { allow_private_ips: true, max_idle_per_host: 1, max_idle_total: 1 }) } { provide { Cluster.Live(access), OwnList.File(args[2]) } {
+        provide { ClusterRoots(access.ca.clone()), http.DnsLookup, tls.Unaudited, http.Client.Reactor(http.ClientReactorConfig { allow_private_ips: true, max_idle_per_host: 1, max_idle_total: 1 }) } { provide { Cluster.Live(access), OwnList.File(args[2]) } {
             let found = compare_all(read_objects(files)?, read_own(args[2])?, [])?
             judge(mut found.changes, found.objects, [], mut found.kinds)?
             if args.len() == 4 { for c in found.changes { if c.waits == "" || args[3] == "apply-all" { apply_change(c, found.objects, mut found.kinds, mut found.own)? } } }

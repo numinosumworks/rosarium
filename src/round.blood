@@ -520,7 +520,7 @@ fn run_rounds(data: str, pace: Pace) needs { Hub, Log, std.sys.Process, std.sys.
     while !std.tasks.scope_cancelled() {
         let access = read_access(data)
         if access is .Some(a) {
-            provide { ClusterRoots(a.ca.clone()), http.DnsLookup, http.Client.Reactor(http.ClientReactorConfig { allow_private_ips: true, max_idle_per_host: 1, max_idle_total: 1 }) } {
+            provide { ClusterRoots(a.ca.clone()), http.DnsLookup, tls.Unaudited, http.Client.Reactor(http.ClientReactorConfig { allow_private_ips: true, max_idle_per_host: 1, max_idle_total: 1 }) } {
                 provide { Cluster.Live(a), OwnList.File(data) } { follow_all(data, pace, mut p, mut m, true, access) }
             }
         } else { provide { Cluster.Nowhere, OwnList.File(data) } { follow_all(data, pace, mut p, mut m, false, access) } }

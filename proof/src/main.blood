@@ -24,7 +24,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Ne
         let ca = std.sys.Fs.read_text(args[2])?
         let token = std.sys.Fs.read_text(args[3])?.trim().clone()
         let key = read_key(args[6])?
-        provide { std.tasks.PoolTasks } { provide { Roots(ca), http.DnsLookup, http.Client.Reactor(http.ClientReactorConfig { allow_private_ips: true, max_idle_per_host: 1, max_idle_total: 1 }) } { run(args[1], token, args[4], args[5], key)? } }
+        provide { std.tasks.PoolTasks } { provide { Roots(ca), http.DnsLookup, tls.Unaudited, http.Client.Reactor(http.ClientReactorConfig { allow_private_ips: true, max_idle_per_host: 1, max_idle_total: 1 }) } { run(args[1], token, args[4], args[5], key)? } }
         0
     } catch {
         Broken { why } => { std.sys.Stdio.eprintln("failed: $why"); 1 }

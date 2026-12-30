@@ -104,11 +104,21 @@ priv fn scalar_of(doc: yaml.Doc, id: yaml.NodeId, line: u64) -> std.json.Value f
     if whole_number(text) is .Some(n) { return n }
     if doc.as_u64(id) is .Some(n) { return std.json.Value.from_u64(n) }
     if doc.as_i64(id) is .Some(n) { return std.json.Value.from_i64(n) }
-    if doc.as_f64(id) is .Some(n) {
+    // A whole number that is too large for 64 bits is no number for `yaml`, but it is one for `kubectl`.
+    let number = doc.as_f64(id)
+    if number.is_none() { number = wide_number(text) }
+    if number is .Some(n) {
         if !n.is_finite() { fail Damaged { line, why: "a number has no end" } }
         return std.json.Value.from_f64(n)
     }
     text_value(text)
+}
+
+/// A whole number with any number of decimal digits, as near as a number can be.
+priv fn wide_number(text: str) -> Option<f64> {
+    let digits = if text.starts_with("-") || text.starts_with("+") { text[1..].clone() } else { text.clone() }
+    if digits.is_empty() || std.bytes.of_str(digits).any({ c => c < '0' || c > '9' }) { return .None }
+    (try std.num.parse_f64(text)).ok()
 }
 
 /// A whole number as in every file for `kubectl`: `0644` is 420, `1_000` is 1000, `0b11` is 3.
