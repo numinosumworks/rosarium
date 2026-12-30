@@ -39,7 +39,7 @@ The list from [the design](../design.md). A box is ticked only after the command
 | [x] | An agent told to confirm a waiting change, open a secret or lift the emergency stop fails | `tools/agent-test.py target/rosarium target/agecheck --sudo` | **Passed** on x86-64 and arm64 |
 | [x] | Everything keeps running without internet, and catches up afterwards | `tools/install-test.py --k3s`, workflow `install` | **Passed** on x86-64 and arm64, on all four systems and with k3s |
 | [x] | Install, upgrade, a broken upgrade and uninstall work on a clean machine | `tools/install-test.py`, workflow `install` | **Passed** on x86-64 and arm64, on Debian 12 and 13 and Ubuntu 24.04 and 26.04, and beside a real k3s |
-| [x] | A fresh agent adds an app with a secret and fixes three planted faults with only the operator skill | `tools/fresh-agent.py check`, see [`evals/fresh-agent.md`](../../evals/fresh-agent.md) | **Passed** once, on arm64, on 2026-12-29, with version 0.1.0 of commit `73e54a7`. All nine checks of the server were right |
+| [x] | A fresh agent adds an app with a secret and fixes three planted faults with only the operator skill | `tools/fresh-agent.py check`, see [`evals/fresh-agent.md`](../../evals/fresh-agent.md) | **Passed** twice, on arm64: on 2026-12-29 with commit `73e54a7`, and on 2026-12-30 with commit `c5189af` and the improved skill. All nine checks of the server were right both times |
 | [x] | The program is under 20 MB and uses under 50 MB of memory with 50 apps | `tools/homelab-test.py target/rosarium`, with k3s | **Passed** on x86-64 and arm64. x86-64: 4.7 MB, and 13.6 MB of memory at most. arm64: 4.1 MB and 12.5 MB |
 
 ## Choices
