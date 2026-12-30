@@ -93,3 +93,73 @@ The tests are in `tools/review-minor.py`.
 - The shared rules themselves. What S2 says was taken from `docs/design.md`
 
 **Refused tool calls:** a hook of the Mac refused five calls and asked for facts each time. I dropped three of them: a first look at two documents, which it refused twice, and a command that also deleted a cache file. For the two new files, I stated the facts and wrote them, as the hook asked.
+
+## Second check, commit c5189af
+
+30 December 2026, by the same agent, on the same Mac with the pretend cluster.
+
+**Result: no serious fault. All six findings are repaired.** The repair of finding 1 left one minor fault, number 7.
+
+| Nr | Severity | Place | What goes wrong | Test |
+|---|---|---|---|---|
+| 7 | Minor, a rest of finding 1 | `src/round.blood:158` | When one file of an app cannot be opened, the whole app stays out, also its plain files. The first look names only the closed file. Example: the app `site` has `plain.yaml` and `a.yaml.age`. The first look says "cannot show what apps/site/a.yaml.age changes". After the answer and the key, `ConfigMap web/plain` is made too, and no line had spoken of it. Minor, because the fault in `status` says at the same time that nothing of the app changes, and taking over objects or losing data still waits. Naming the app in the line would repair it | `late: the first look also tells about a plain file…` fails |
+
+### The six findings
+
+| Finding | Repaired? | Why |
+|---|---|---|
+| 1, "like the files" with closed files | Yes, except number 7 | With closed files and no difference, nothing can be confirmed, and the fault says why. With differences, every closed file is named, and the owner reads that its changes come later without this question. While the first look is open, the question changes when a file can be opened, when one no longer can, and with every commit. An old answer did not count in any of these cases |
+| 2, a folder such as `.` | Yes | `../${1##*/}` is looked up from inside the new folder. The name always ends with a `Z`, so it is never empty. `..` was compared with the folder that was named just before, and a link with that name is not followed. By reading, I found no new way into a foreign folder |
+| 3, the second copy | Yes | It is only the note now, after `sync -f`. A break in the note leaves an empty one, and the step fails. As read, `restore` refuses a note that is no JSON |
+| 4, the same number for two commits | Yes | The commit is in the hash |
+| 5, `.age` files that were cut off | Yes | Both cases are found, and no good file of my test is refused. The place of the line end and the 32 bytes after it agree with the format. A binary file that lost only its last bytes still counts as whole. Nothing can see that without the key |
+| 6, `sync` waits for every disk | Yes, as read | `sync -f .` waits for the file system of the backup. The `sync` of GNU on this Mac knows `-f`. The limit of 120 seconds stays, so a very slow disk for the backup itself can still make it fail |
+
+**Never stuck:** in all my tests, something waited or a fault said why. One case needs a commit: when a secret was made for another key and everything else is equal, the first look stays open until the file is replaced. The fault `SECRET_CANNOT_BE_OPENED` names the file. That is right, because nobody can know what is in it.
+
+**One sentence in `docs/plans/progress.md` says too much:** the first look "asks again once they can be read" is true only before the owner has answered. After that, the changes are applied without this question, as its line says.
+
+### The changed tests of reviewers
+
+| Change | Weaker? |
+|---|---|
+| `tools/review-minor.py`: `./here` instead of `./there` | No. My test was wrong: it used the same folder twice, so no repair could pass it. It still fails with the old step |
+| `tools/review-minor.py`: a break during the second copy may also finish, if the file is whole | A little. It still fails with the old step, and `--reflink=never` makes it stricter. But the new step never breaks off in it. I added a test that breaks off in the note |
+| `tools/review-repairs.py`: the note in the pretend backup | No. The product always writes it. Both tests that use it pass with the old and the new step |
+| `tools/review-step-7-9.py`: the note in the pretend backup | No, stricter. Without the note, every refusal there could have come from the missing note |
+| `tools/review-minor.py`: a new test, "added: the first look names an app…" | It is right, and marked as not mine |
+
+**A test that the author did not change became blind:** `late: the second copy of a backup leaves alone…` marked a file at every `sync`. The new step calls `sync` a second time at the end, which would have hidden a rewritten file. It now marks only the first time, passes with the new step and fails with the old one.
+
+### Tests and results
+
+| What | Result |
+|---|---|
+| `tools/review-minor.py` | 32 of 33 pass. The one that fails shows number 7 |
+| `tools/review-repairs.py` | 21 of 22 pass. The one that fails needs the original `age` program |
+| `tools/review-step-7-9.py`, with port 18793 | 35 of 35 pass |
+
+| New test in `tools/review-minor.py` | Result |
+|---|---|
+| closed: one app open and one closed | Pass |
+| closed: the key comes between preview and answer | Pass |
+| closed: the key goes away between preview and answer | Pass |
+| closed: of two closed files only one can be opened later | Pass |
+| closed: a new commit while a file is closed | Pass |
+| closed: everything closed, then everything open and equal | Pass |
+| closed: a file opened later wants to take over a foreign object | Pass, it waits |
+| closed: a file opened later would delete stored data | Pass, it waits |
+| late: a plain file of an app with a closed one | **Fails**, a fault, number 7 |
+| late: a break while the note is copied | Pass |
+
+**Order of work:** what the first look must promise and the first eight tests were committed as `4bb9655` before I read the new code of `src/`. I had seen the changes in `tools/review-minor.py` before, and they say that the first look names closed files.
+
+**A test of mine that was wrong, twice:** "a new commit while a file is closed" first wanted something to wait where a fault is right. Then its two apps had the same namespace, so the commit was not valid once the key was there, and a fault `FILE_INVALID` said so. Both are corrected and say so.
+
+### Not checked in the second check
+
+- Everything that needs user number 0 or systemd, as in the first check: the commands `backup`, `restore` and `confirm`, an exchange of the folder during `HAND_OVER`, a real power loss and a real full disk
+- `sync -f` on Linux, and on a disk that hangs
+- The original `age` program, a real k3s, runs on GitHub, `tools/check.sh`, `tools/review-step-2.py` and `tools/review-step-3-6.py`
+
+**A limit that I broke:** I started the build of the three programs at pressure level 2 with a load of 9.52, where I should have waited. The check and the build were in one command. After that, a script waited for a calm Mac before each group of runs. One run did not start, because port 18793 was still in use. It was repeated.
