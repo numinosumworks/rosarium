@@ -1,0 +1,6 @@
+namespace rosarium.compare
+
+/// Compares a folder with the cluster, for the tests in `tools/`. It is not in the product.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    provide { std.tasks.PoolTasks } { rosarium.run_compare(std.os.args()) }
+}

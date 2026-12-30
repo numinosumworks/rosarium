@@ -1,0 +1,185 @@
+namespace rosarium
+
+/// The files of an app with which it worked, or failed. `print` stands for exactly these files.
+@derive(std.Eq, std.Json)
+pub struct Version { app: str, commit: str, print: str }
+
+/// An app with new files, which must show that it works.
+@derive(std.Eq, std.Json)
+pub struct Trial { app: str, commit: str, print: str, since: i64, good_since: i64 = 0 }
+
+/// An app that failed with the files `print` of `commit`. Empty `to` means that it never worked before.
+@derive(std.Eq, std.Json)
+pub struct Fallen { app: str, commit: str, print: str, to: str, why: str, time: i64 }
+
+/// A commit with which every app worked.
+@derive(std.Eq, std.Json)
+pub struct Worked { commit: str, time: i64 }
+
+/// A change that something else made to an own object, and that was put back.
+@derive(std.Eq, std.Json)
+pub struct PutBack { time: i64, id: Id, app: str, by: str, differences: Vec<Difference> }
+
+/// The number under which the owner sees one exact change.
+@derive(std.Eq, std.Json)
+pub struct Numbered { hash: str, number: u64 }
+
+/// What Rosarium must still know after a crash. Only the round writes it.
+@derive(std.Eq, std.Json)
+pub struct Progress {
+    v: u64 = 1,
+    /// The repository and branch that everything here is about.
+    source: str = "",
+    /// Whether the owner confirmed the first look.
+    started: bool = false,
+    /// The newest commit that follows from the one before.
+    head: str = "",
+    /// The commit whose files are in use.
+    running: str = "",
+    /// What was applied completely the last time. A difference after that comes from outside.
+    applied: str = "",
+    good: Vec<Version> = [],
+    trials: Vec<Trial> = [],
+    fallen: Vec<Fallen> = [],
+    worked: Vec<Worked> = [],
+    put_back: Vec<PutBack> = [],
+    numbers: Vec<Numbered> = [],
+    next_number: u64 = 1,
+    /// Deletes that waited once.
+    waited: Vec<Id> = [],
+    /// What the owner confirmed and what is done, each with its turn. It does not count again.
+    used: Vec<str> = [],
+    tries: u64 = 0,
+}
+
+/// What the owner confirmed: exact changes in one commit.
+@derive(std.Eq, std.Json)
+pub struct Approval { commit: str, hash: str, prints: Vec<str>, turn: u64 = 0 }
+
+/// What tools and the owner asked for. Only they write it.
+@derive(std.Eq, std.Json)
+pub struct Wishes {
+    v: u64 = 1,
+    /// The commit to stay at, or empty to follow the branch.
+    held: str = "",
+    approvals: Vec<Approval> = [],
+    /// A commit that is allowed to replace the history.
+    accepted: str = "",
+    accepted_turn: u64 = 0,
+    /// Counts what the owner confirmed, so that the same thing can be confirmed once more later.
+    turns: u64 = 0,
+    /// Counts `continue`, after which failed apps are tried again.
+    tries: u64 = 0,
+}
+
+const PROGRESS_FILE: str = "progress.json"
+const WISHES_FILE: str = "wishes.json"
+const SOURCE_FILE: str = "source.json"
+const ACCESS_FILE: str = "cluster.json"
+const PAUSE_FILE: str = "paused.json"
+
+/// Reads a file of Rosarium's own. A missing one is `.None`, and a damaged one is a fault.
+fn read_state<T: std.Json>(path: str) -> Option<T> needs { std.sys.Fs } fails { Lost } {
+    try {
+        if !std.sys.Fs.exists(path)? { return .None }
+        .Some(std.json.decode<T>(std.sys.Fs.read_text(path)?)?)
+    } catch { std.sys.IoError { .. } | std.Malformed { .. } | std.json.Bad { .. } => fail Lost { path: path.clone() } }
+}
+
+fn is_paused(data: str) -> bool needs { std.sys.Fs } {
+    // When it cannot be known, nothing is changed.
+    std.sys.Fs.exists("$data/$PAUSE_FILE") ?? true
+}
+
+/// A fault that is there now, with what to do about it.
+@derive(std.Eq, std.Json, std.JsonSchema)
+pub struct Fault { code: str, cause: str, about: str, next: Vec<Step> }
+
+/// Something that waits for the owner.
+@derive(std.Eq, std.Json, std.JsonSchema)
+pub struct Waiting {
+    number: u64,
+    /// Why it waits, in a few words.
+    why: str,
+    commit: str,
+    /// What happens, one line for each object.
+    does: Vec<str>,
+    /// What no commit brings back.
+    loses: Vec<str>,
+    hash: str,
+    prints: Vec<str>,
+}
+
+@derive(std.Eq, std.Json, std.JsonSchema)
+pub struct AppState {
+    app: str,
+    /// `healthy`, `starting`, `went back`, `not healthy`, `waiting` or `not readable`.
+    state: str,
+    commit: str,
+    why: str,
+    objects: u64,
+}
+
+/// What the round knows, for the tools. It lives only in memory.
+@derive(std.Json)
+pub struct View {
+    progress: Progress = Progress {},
+    source: Option<Followed> = .None,
+    is_connected: bool = false,
+    /// Why the files of the newest commit are not in use.
+    faults: Vec<Fault> = [],
+    /// What `doctor` says besides them.
+    notes: Vec<Fault> = [],
+    waiting: Vec<Waiting> = [],
+    /// What still differs from the repository.
+    changes: Vec<Change> = [],
+    apps: Vec<AppState> = [],
+    /// When the branch was read last, and when the cluster was compared last, in seconds since 1970.
+    fetched: i64 = 0,
+    compared: i64 = 0,
+    /// Counts finished rounds.
+    rounds: u64 = 0,
+}
+
+/// What the round and the tools share.
+pub shareable service Hub {
+    fn view() -> View;
+    fn set_view(view: View);
+    /// Asks for a round now. Returns the number that `finished` reaches when it is done.
+    fn wake(with_fetch: bool) -> u64;
+    /// Whether somebody asked since the last call, and whether the branch must be read, too.
+    fn take_wake() -> Option<bool>;
+    /// The number of the last round that somebody asked for and that is done.
+    fn finished() -> u64;
+}
+
+pub struct HubState { view: View = View {}, wake: Option<bool> = .None, begun: u64 = 0, done: u64 = 0 }
+
+pub layer Hub.Live: Hub {
+    let state: Shared<Mutex<HubState>> = Shared.new_mutex<HubState>(HubState {})
+    defer free_hub(move state)
+
+    fn view() -> View { Shared.with_mutex<HubState, View>(state) { mut s => s.view.clone() } }
+    fn set_view(view: View) { Shared.with_mutex<HubState, ()>(state) { mut s =>
+            s.view = view.clone()
+            s.done = s.begun
+        }
+    }
+    fn finished() -> u64 { Shared.with_mutex<HubState, u64>(state) { mut s => s.done } }
+    fn wake(with_fetch: bool) -> u64 {
+        Shared.with_mutex<HubState, u64>(state) { mut s =>
+            s.wake = .Some(with_fetch || (s.wake ?? false))
+            s.begun + 1
+        }
+    }
+    fn take_wake() -> Option<bool> {
+        Shared.with_mutex<HubState, Option<bool>>(state) { mut s =>
+            let asked = s.wake
+            s.wake = .None
+            if asked.is_some() { s.begun += 1 }
+            asked
+        }
+    }
+}
+
+priv fn free_hub(move state: Shared<Mutex<HubState>>) { Shared.release_mutex<HubState>(move state) }

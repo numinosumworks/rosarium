@@ -1,0 +1,155 @@
+namespace rosarium
+
+// `kubectl`, `make_account` and `k3s_server` are from Nekyia, src/connect.blood, commit 3031ece.
+
+/// The settings of k3s that only root can read. They also say where the cluster answers.
+const K3S_ACCESS: str = "/etc/rancher/k3s/k3s.yaml"
+const ACCOUNT_SPACE: str = "rosarium-system"
+const KUBECTL_NS: u64 = 30_000_000_000
+
+/// Everything that `connect` makes in the cluster. Rosarium must be able to make every kind of object
+/// that a file can name, also roles, so its account has all rights. It signs in with a token, because
+/// Blood cannot use a client certificate.
+const ACCOUNT: str = """
+apiVersion: v1
+kind: Namespace
+metadata: {name: rosarium-system}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: rosarium, namespace: rosarium-system}
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: Secret
+metadata: {name: rosarium, namespace: rosarium-system, annotations: {kubernetes.io/service-account.name: rosarium}}
+type: kubernetes.io/service-account-token
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: rosarium}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: cluster-admin}
+subjects: [{kind: ServiceAccount, name: rosarium, namespace: rosarium-system}]
+"""
+
+/// Runs `k3s kubectl` and returns what it printed. Its own error is never passed on, because it can
+/// hold text of others.
+fn kubectl(args: Vec<str>) -> str needs { std.sys.Process } fails { Refused } {
+    let cmd = std.sys.command("k3s")
+    std.sys.arg(mut cmd, "kubectl")
+    for a in args { std.sys.arg(mut cmd, a) }
+    cmd.timeout_ns = KUBECTL_NS
+    try { std.sys.Process.run(cmd)?.stdout } catch {
+        std.sys.IoError { .. } | std.sys.Nonzero { .. } => fail Refused { code: "CLUSTER_UNREACHABLE", cause: "k3s does not answer to kubectl ${args[0]}", next: [owner_step("sudo k3s kubectl get nodes")] },
+    }
+}
+
+/// Makes the account and returns how to reach the cluster with it.
+fn make_account(server: str) -> Access needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Refused } {
+    // Only root can write to this folder, and nothing in the file is secret.
+    let file: str = "/run/rosarium-connect.yaml"
+    std.sys.write_text(file, ACCOUNT) catch { std.sys.IoError { .. } => fail cannot_change(file) }
+    defer std.sys.Fs.remove(file) ?? ()
+    let _ = kubectl(["apply", "--filename=$file"])?
+    for _ in 0..20 {
+        let secret = std.json.Value.parse(kubectl(["get", "secret", "rosarium", "--namespace=$ACCOUNT_SPACE", "--output=json"])?) ?? .Null
+        let token = plain_of(text_in(secret, ["data", "token"]))
+        let ca = plain_of(text_in(secret, ["data", "ca.crt"]))
+        if token != "" && ca != "" { return Access { server: server.clone(), ca, token } }
+        std.sys.Clock.sleep(std.time.millis(500))
+    }
+    fail Refused { code: "CLUSTER_UNREACHABLE", cause: "The cluster gave no token for the account of Rosarium", next: [owner_step("sudo rosarium connect")] }
+}
+
+/// What a Base64 text stands for, or an empty text.
+fn plain_of(coded: str) -> str {
+    let bytes = std.enc.base64_decode_vec(std.bytes.of_str(coded), .Standard) catch { std.Malformed { .. } => return "" }
+    std.text.from_utf8(bytes) ?? ""
+}
+
+/// Where the cluster answers, from the settings of k3s.
+fn k3s_server() -> str needs { std.sys.Fs } fails { Refused } {
+    let text = std.sys.Fs.read_text(K3S_ACCESS) catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => fail Refused { code: "CLUSTER_NOT_SUITABLE", cause: "There is no k3s server here, because $K3S_ACCESS cannot be read", next: [owner_step("sudo rosarium connect --config FILE, for another cluster")] },
+    }
+    for line in text.lines() { if line.trim().starts_with("server: https://") { return line.trim()[8..].clone() } }
+    fail Refused { code: "CLUSTER_NOT_SUITABLE", cause: "$K3S_ACCESS does not say where the cluster answers", next: [owner_step("sudo systemctl restart k3s")] }
+}
+
+/// Reads a normal `kubectl` configuration with an address, an authority and a token. What Rosarium
+/// cannot use is refused with a reason, and never ignored.
+fn read_config(text: str, folder: str) -> Access needs { std.sys.Fs } fails { Refused } {
+    let parts = read_yaml(text) catch { Damaged { line, .. } => fail bad_config("line $line is not valid") }
+    if parts.len() != 1 { fail bad_config("it must hold one configuration") }
+    let all = parts[0].value.clone()
+    let context = config_entry(all, "contexts", text_in(all, ["current-context"]), "context")
+    if context.is_null() { fail bad_config("current-context names no context in it") }
+    let cluster = config_entry(all, "clusters", text_in(context, ["cluster"]), "cluster")
+    let user = config_entry(all, "users", text_in(context, ["user"]), "user")
+    if value_in(cluster, ["insecure-skip-tls-verify"]).as_bool() == .Some(true) { fail bad_config("it turns off the check of the certificate") }
+    for key in ["proxy-url", "tls-server-name"] { if text_in(cluster, [key.clone()]) != "" { fail bad_config("Rosarium does not support $key") } }
+    let ca = if text_in(cluster, ["certificate-authority-data"]) != "" { plain_of(text_in(cluster, ["certificate-authority-data"])) } else if text_in(cluster, ["certificate-authority"]) != "" { read_beside(folder, text_in(cluster, ["certificate-authority"]))? } else { "" }
+    if !ca.contains("-----BEGIN CERTIFICATE-----") { fail bad_config("it has no certificate authority") }
+    let token = if text_in(user, ["token"]) != "" { text_in(user, ["token"]) } else if text_in(user, ["tokenFile"]) != "" { read_beside(folder, text_in(user, ["tokenFile"]))?.trim().clone() } else { "" }
+    if token == "" { fail bad_config("its user has no token. Rosarium cannot sign in with a client certificate, a password or another program") }
+    let access = Access { server: text_in(cluster, ["server"]), ca, token }
+    if !is_usable(access) { fail bad_config("the server must be an https address, and the token one word") }
+    access
+}
+
+priv fn bad_config(why: str) -> Refused { Refused { code: "CLUSTER_NOT_SUITABLE", cause: "The configuration cannot be used: $why", next: [owner_step("make a configuration with a server, a certificate-authority-data and a token")] } }
+
+/// A file that the configuration names, from the folder of the configuration.
+priv fn read_beside(folder: str, path: str) -> str needs { std.sys.Fs } fails { Refused } {
+    std.sys.Fs.read_text(if path.starts_with("/") { path.clone() } else { "$folder/$path" }) catch { std.sys.IoError { .. } | std.Malformed { .. } => fail bad_config("a file that it names cannot be read") }
+}
+
+/// The member `inner` of the entry called `name` in a list of a configuration.
+priv fn config_entry(all: std.json.Value, list: str, name: str, inner: str) -> std.json.Value {
+    for one in list_in(all, [list.clone()]) { if name != "" && text_in(one, ["name"]) == name { return value_in(one, [inner.clone()]) } }
+    .Null
+}
+
+/// Runs `sudo rosarium connect`. It works with the rights of whoever runs it, and only the running
+/// Rosarium decides whether that is the owner.
+fn connect_cluster(socket: str, config: str, confirm: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Refused } {
+    // An empty preview finds out whether Rosarium runs, who asks, and whether changes are possible now.
+    let probe = Access { server: "https://127.0.0.1:1", ca: "-----BEGIN CERTIFICATE-----", token: "none" }
+    let (code, answer) = ask_tool(socket, ToolCall { tool: CONNECT, args: std.json.encode(probe) })
+    if code != 0 { return answer }
+    if config != "" {
+        let text = std.sys.Fs.read_text(config) catch { std.sys.IoError { .. } | std.Malformed { .. } => fail Refused { code: "CLUSTER_NOT_SUITABLE", cause: "The file cannot be read", next: [owner_step("sudo rosarium connect --config FILE")] } }
+        let access = read_config(text, std.path.parent(config) ?? ".")?
+        let (_, answer) = ask_tool(socket, ToolCall { tool: CONNECT, args: std.json.encode(access), confirm: confirm.clone() })
+        return with_command(answer, "$CONNECT --config ${shell_word(config)}")
+    }
+    let server = k3s_server()?
+    let lines: Vec<str> = ["Makes the account rosarium in the cluster at $server, with all rights, because files can name every kind of object", "Applies nothing there until you confirm the first look, which status then shows"]
+    let effects = Effects { action: CONNECT, target: server.clone(), lines }
+    let expected = sha256_hex(std.bytes.of_str(std.json.encode(effects)))[..16].clone()
+    if confirm != expected {
+        let is_new = confirm == ""
+        return std.json.encode(ChangeAnswer { v: 1, ok: is_new, code: if is_new { "" } else { "PREVIEW_OUTDATED" }, cause: if is_new { "" } else { "The effects are not those of the preview that was confirmed, so nothing was changed" }, effects: .Some(effects), confirm: expected, next: [owner_step("$CONNECT --confirm $expected")] })
+    }
+    let access = std.json.encode(make_account(server)?)
+    let (_, preview) = ask_tool(socket, ToolCall { tool: CONNECT, args: access.clone() })
+    let value = (std.json.decode<ChangeAnswer>(preview) catch { std.json.Bad { .. } => return preview }).confirm
+    // Without a value, Rosarium knows this account already, or says why not.
+    if value == "" { return preview }
+    ask_tool(socket, ToolCall { tool: CONNECT, args: access, confirm: value }).1
+}
+
+/// The answer with the command that the owner really typed.
+priv fn with_command(answer: str, command: str) -> str {
+    let a = std.json.decode<ChangeAnswer>(answer) catch { std.json.Bad { .. } => return answer.clone() }
+    if a.confirm != "" { a.next = [owner_step("$command --confirm ${a.confirm}")] }
+    std.json.encode(a)
+}
+
+fn run_connect(options: ToolOptions) -> (u8, str) needs { std.sys.Process, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { WrongUse } {
+    let w = read_words(options.rest, ["--confirm", "--config"], [])?
+    if !w.plain.is_empty() { fail WrongUse {} }
+    let answer = try { connect_cluster(options.socket, w.values.lookup("--config") ?? "", w.values.lookup("--confirm") ?? "")? } catch { Refused { code, cause, until, next } => refused(Refused { code, cause, until, next }) }
+    let is_ok = (std.json.decode<AnyAnswer>(answer) ?? AnyAnswer { ok: false }).ok
+    (if is_ok { 0 } else { 2 }, if options.json || !is_ok { answer } else { answer_text(CONNECT, answer, options.socket) ?? answer })
+}

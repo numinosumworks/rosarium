@@ -1,0 +1,31 @@
+name: compare
+
+on:
+  pull_request:
+    paths: [src/**, tools/compare-test.py, tools/fake_cluster.py, .github/workflows/compare.yml, package.lock]
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    name: compare (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/blood
+      - uses: ./.github/actions/k3s
+      - run: blood build rosarium.compare.main -o target/compare
+      - name: Compare and apply with a real k3s
+        run: sudo python3 tools/compare-test.py target/compare k3s

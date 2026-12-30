@@ -1,0 +1,15 @@
+namespace rosarium
+
+test "every answer is one line in the shape that all works share" {
+    provide { std.sys.Host } {
+        let (status, text) = run_main(["version"])
+        let answer = std.json.Value.parse(text)?
+        assert status == 0 && !text.contains("\n") && number_in(answer, ["v"], 0) == 1 && value_in(answer, ["ok"]).as_bool() == .Some(true) && text_in(answer, ["name"]) == "rosarium"
+        for args in [Vec.new<str>(), ["no-such-command"], ["version", "more"]] {
+            let (refused, said) = run_main(args)
+            let why = std.json.Value.parse(said)?
+            assert refused == 2 && !said.contains("\n") && number_in(why, ["v"], 0) == 1 && value_in(why, ["ok"]).as_bool() == .Some(false) && text_in(why, ["code"]) == (if args.len() == 1 { "UNKNOWN_COMMAND" } else { "WRONG_USE" }) && text_in(why, ["cause"]) != ""
+            for step in list_in(why, ["next"]) { assert text_in(step, ["action"]) != "" && ["read", "operate", "owner"].any({ n => n == text_in(step, ["needs"]) }) }
+        }
+    }
+}

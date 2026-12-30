@@ -1,0 +1,359 @@
+namespace rosarium
+
+// What `rosarium ui` shows, and what a key does. It knows no socket and no terminal, and it has no
+// rights: every question goes to the running Rosarium, which decides. After the plan of Tinctura,
+// docs/plans/6-screens.md, commit 3ff7a68.
+
+/// One question. `number` grows, so that a late answer can be told apart.
+@derive(std.Json)
+pub struct ScreenCall { number: u64, call: ToolCall }
+
+pub struct Told { number: u64, tool: str, code: u8, answer: str }
+
+/// `Tick` comes every second.
+pub enum News { Answer { told: Told }, Tick }
+
+/// What a key or an answer leads to.
+pub struct Reaction { action: tui.Action, asks: Vec<ScreenCall> = [] }
+
+@derive(Copy)
+enum Page { Apps, Difference, Waiting, Status }
+
+/// A change that the owner looks at. The same call is sent again with `confirm`.
+struct Preview { call: ToolCall, confirm: str, text: Vec<str>, is_read: bool = false, is_sent: bool = false }
+
+pub struct Screen {
+    socket: str,
+    page: Page = .Apps,
+    status: Option<StatusReport> = .None,
+    apps: Vec<AppState> = [],
+    has_apps: bool = false,
+    diff: Option<DiffReport> = .None,
+    /// What is known about one app, when it is open.
+    about: str = "",
+    known: Option<Explanation> = .None,
+    /// The chosen app, by its name, because the list can move.
+    chosen: str = "",
+    top: u64 = 0,
+    /// Why the running Rosarium does not answer.
+    lost: str = "",
+    preview: Option<Preview> = .None,
+    /// The answer to a change, until a key is pressed.
+    said: Vec<str> = [],
+    hint: str = "",
+    /// The number of the only answer about a change or an app that is still wanted.
+    wanted: u64 = 0,
+    count: u64 = 0,
+    /// The tools that have not answered yet.
+    open: Vec<str> = [],
+    /// Since when no key was pressed and nothing new appeared.
+    quiet_since: u64 = 0,
+    width: u64 = 80,
+    height: u64 = 24,
+}
+
+/// A held key, or one that was meant for something else, must not confirm anything.
+const QUIET_NS: u64 = 1_000_000_000
+const LEAST_WIDTH: u64 = 60
+const LEAST_HEIGHT: u64 = 12
+
+fn ask(mut s: Screen, tool: str, args: str, confirm: str) -> ScreenCall {
+    s.count += 1
+    s.open.push(tool.clone())
+    ScreenCall { number: s.count, call: ToolCall { tool: tool.clone(), args: args.clone(), confirm: confirm.clone() } }
+}
+
+/// The questions for the page that is open. A tool that has not answered is not asked again.
+pub fn refresh(mut s: Screen) -> Vec<ScreenCall> {
+    let tools: Vec<str> = match s.page { .Apps => ["status", "apps"], .Difference => ["status", "diff"], _ => ["status"] }
+    let asks: Vec<ScreenCall> = []
+    for t in tools { if !s.open.contains(t) { asks.push(ask(mut s, t, "", "")) } }
+    asks
+}
+
+/// Cuts a line into parts that fit. Nothing of it is left out.
+fn fold(line: str, width: u64) -> Vec<str> {
+    let text = visible(line)
+    let parts: Vec<str> = []
+    while text.len() > width {
+        parts.push(text[..width].clone())
+        text = "  ${text[width..]}"
+    }
+    parts.push(text)
+    parts
+}
+
+fn fold_all(lines: Vec<str>, width: u64) -> Vec<str> {
+    let all: Vec<str> = []
+    for l in lines { for p in fold(l, width) { all.push(p.clone()) } }
+    all
+}
+
+/// The lines between the top and the last line, before they are scrolled.
+fn body(s: Screen) -> Vec<str> {
+    if !s.said.is_empty() { return s.said.clone() }
+    if s.preview is .Some(p) { return p.text.clone() }
+    if s.about != "" { return if s.known is .Some(e) { explain_text(e).lines() } else { ["Waiting for the first answer"] } }
+    let .Some(status) = s.status else { return ["Waiting for the first answer"] }
+    match s.page {
+        .Apps => {
+            if !s.has_apps { return ["Waiting for the first answer"] }
+            if s.apps.is_empty() { return ["There are no apps"] }
+            s.apps.map({ a => "${if a.app == s.chosen { ">" } else { " " }} ${a.app}: ${a.state}${if a.why == "" { "" } else { ". ${quoted(a.why)}" }}" })
+        }
+        .Difference => if s.diff is .Some(d) { diff_text(d).lines() } else { ["Waiting for the first answer"] },
+        .Waiting => waiting_lines(status, s.socket),
+        .Status => status_text(status).lines(),
+    }
+}
+
+fn waiting_lines(r: StatusReport, socket: str) -> Vec<str> {
+    if r.waiting.is_empty() { return ["Nothing waits for the owner"] }
+    let lines: Vec<str> = []
+    for w in r.waiting {
+        lines.push("Number ${w.number}: ${quoted(w.why)}")
+        for d in w.does { lines.push("  - ${quoted(d)}") }
+        if w.more > 0 { lines.push("  - and ${w.more} more") }
+        for l in w.loses { lines.push("  LOST FOR GOOD: ${quoted(l)}") }
+        lines.push("  To allow it: sudo rosarium confirm ${w.number}${at_socket(socket)}")
+    }
+    lines
+}
+
+fn at_socket(socket: str) -> str { if socket == DEFAULT_SOCKET { "" } else { " --socket ${shell_word(socket)}" } }
+
+/// The top of the screen. A third line is there only when something is wrong.
+fn top_lines(s: Screen) -> Vec<str> {
+    let lines: Vec<str> = if s.status is .Some(r) {
+        [
+            "Rosarium ${r.version} | ${r.apps_healthy} of ${r.apps} apps healthy | ${r.waiting.len()} waiting | ${r.faults.len()} faults",
+            "In use: ${if r.running_commit.len() > 12 { r.running_commit[..12] } else { "nothing yet" }}${if r.held { " (held)" } else { "" }} | cluster ${r.cluster} | ${if r.changes_left is .Some(n) { "$n" } else { "no" }} changes left",
+        ]
+    } else { ["Rosarium | asking the server", ""] }
+    if s.lost != "" { lines.push("NO ANSWER: ${s.lost}") } else if s.status is .Some(r) {
+        if r.paused.is_some() { lines.push("EMERGENCY STOP is on. Only the owner lifts it: sudo rosarium resume${at_socket(s.socket)}") } else if !r.waiting.is_empty() { lines.push("Something waits for the owner. Press 3") } else if !r.faults.is_empty() { lines.push("${r.faults[0].code}. Press 4") }
+    }
+    lines
+}
+
+fn keys_line(s: Screen) -> str {
+    if s.hint != "" { return s.hint.clone() }
+    if !s.said.is_empty() { return "Any key goes back" }
+    if s.preview is .Some(p) { return if p.is_sent { "Waiting for the answer. q quits" } else { "y yes  Esc no  arrows scroll  q quit" } }
+    if s.about != "" { return "Esc back  arrows scroll  h hold  c continue  p stop  q quit" }
+    "1 apps  2 difference  3 waiting  4 status  Enter about  h hold  c continue  p stop  q"
+}
+
+/// Everything on the screen, at most as large as the window.
+pub fn screen_lines(mut s: Screen) -> Vec<str> {
+    if s.width < LEAST_WIDTH || s.height < LEAST_HEIGHT { return fold("Please make the window larger. q quits", std.num.max(s.width, 3)).slice(0, 1) }
+    let lines = top_lines(s).map({ l => cut(l, s.width) })
+    lines.push("")
+    let room = s.height - lines.len() - 2
+    let all = fold_all(body(s), s.width)
+    let last = if all.len() > room { all.len() - room } else { 0 }
+    if s.top > last { s.top = last }
+    let end = std.num.min(s.top + room, all.len())
+    for l in all.slice(s.top, end) { lines.push(l.clone()) }
+    // `y` counts only after the last line was seen.
+    if s.preview is .Some(p) { if s.said.is_empty() && end == all.len() && !p.is_read { s.preview = .Some(Preview { call: p.call.clone(), confirm: p.confirm.clone(), text: p.text.clone(), is_read: true, is_sent: p.is_sent }) } }
+    for _ in lines.len()..s.height - 2 { lines.push("") }
+    lines.push(if end < all.len() { "-- ${all.len() - end} more lines --" } else { "" })
+    lines.push(cut(keys_line(s), s.width))
+    lines
+}
+
+fn cut(line: str, width: u64) -> str {
+    let text = visible(line)
+    if text.len() > width { text[..width].clone() } else { text }
+}
+
+fn pressed(ev: terminal.Event) -> Option<u32> {
+    if ev is .Key { code, kind, mods, .. } { if kind != terminal.KEY_RELEASE && mods & terminal.MOD_CTRL == 0 { return .Some(code) } }
+    .None
+}
+
+fn goes(asks: Vec<ScreenCall>) -> Reaction { Reaction { action: .Redraw, asks: asks.clone() } }
+
+/// What a key does. `now` is from the clock that nobody can set.
+pub fn screen_key(mut s: Screen, ev: terminal.Event, now: u64) -> Reaction {
+    let .Some(key) = pressed(ev) else { return Reaction { action: .None } }
+    let is_quiet = now >= s.quiet_since + QUIET_NS
+    s.quiet_since = now
+    s.hint = ""
+    if key == 'q' { return Reaction { action: .Quit } }
+    let room = std.num.max(s.height, LEAST_HEIGHT) - 6
+    let moves = true
+    // `screen_lines` brings the end back to the last page.
+    if key == terminal.KEY_PAGE_DOWN { s.top += room } else if key == terminal.KEY_PAGE_UP { s.top = if s.top > room { s.top - room } else { 0 } } else if key == terminal.KEY_HOME { s.top = 0 } else if key == terminal.KEY_END { s.top = 1_000_000 } else { moves = false }
+    if moves { return goes([]) }
+    let is_list = s.page is .Apps && s.about == "" && s.preview.is_none() && s.said.is_empty()
+    if key == terminal.KEY_UP || key == terminal.KEY_DOWN {
+        if is_list { choose(mut s, key == terminal.KEY_DOWN) } else if key == terminal.KEY_DOWN { s.top += 1 } else if s.top > 0 { s.top -= 1 }
+        return goes([])
+    }
+    if !s.said.is_empty() {
+        if !is_quiet { s.hint = "Wait a second, then press a key"; return goes([]) }
+        s.said = []
+        s.top = 0
+        return goes(refresh(mut s))
+    }
+    let preview = s.preview.clone()
+    if preview is .Some(p) { return key_in_preview(mut s, p, key, is_quiet) }
+    if key == terminal.KEY_ESCAPE {
+        s.about = ""
+        s.known = .None
+        s.top = 0
+        return goes([])
+    }
+    if key == terminal.KEY_ENTER {
+        if !is_list || !s.apps.any({ a => a.app == s.chosen }) { return goes([]) }
+        s.about = s.chosen.clone()
+        s.known = .None
+        s.top = 0
+        let q = ask(mut s, "explain", std.json.encode(ExplainArgs { about: s.chosen.clone() }), "")
+        s.wanted = q.number
+        return goes([q])
+    }
+    match key {
+        '1' => open_page(mut s, .Apps),
+        '2' => open_page(mut s, .Difference),
+        '3' => open_page(mut s, .Waiting),
+        '4' => open_page(mut s, .Status),
+        'r' => goes(refresh(mut s)),
+        'h' => ask_preview(mut s, "hold"),
+        'c' => ask_preview(mut s, "continue"),
+        'p' => {
+            // The server has no preview for it, because it must work at once.
+            s.preview = .Some(Preview { call: ToolCall { tool: PAUSE }, confirm: "", text: ["The emergency stop: Rosarium changes nothing in the cluster any more.", "New commits wait, no app goes back by itself, and changes by hand stay.", "The apps keep running.", "Only the owner lifts it: sudo rosarium resume${at_socket(s.socket)}"] })
+            s.top = 0
+            goes([])
+        }
+        _ => goes([]),
+    }
+}
+
+fn open_page(mut s: Screen, move page: Page) -> Reaction {
+    s.page = page
+    s.about = ""
+    s.known = .None
+    s.top = 0
+    goes(refresh(mut s))
+}
+
+fn choose(mut s: Screen, is_down: bool) {
+    if s.apps.is_empty() { return }
+    let at: u64 = 0
+    let is_there = false
+    for i in 0..s.apps.len() { if s.apps[i].app == s.chosen { at = i; is_there = true } }
+    if is_there { if is_down { at = std.num.min(at + 1, s.apps.len() - 1) } else if at > 0 { at -= 1 } }
+    s.chosen = s.apps[at].app.clone()
+    // The chosen line stays on the screen, also when lines above it are folded.
+    let line: u64 = 0
+    for i in 0..at { line += fold("  ${s.apps[i].app}: ${s.apps[i].state}${if s.apps[i].why == "" { "" } else { ". ${quoted(s.apps[i].why)}" }}", std.num.max(s.width, LEAST_WIDTH)).len() }
+    let room = std.num.max(s.height, LEAST_HEIGHT) - 6
+    if line < s.top { s.top = line } else if line >= s.top + room { s.top = line + 1 - room }
+}
+
+fn ask_preview(mut s: Screen, tool: str) -> Reaction {
+    let q = ask(mut s, tool, "", "")
+    s.wanted = q.number
+    s.hint = "Asking what would happen"
+    goes([q])
+}
+
+fn key_in_preview(mut s: Screen, p: Preview, key: u32, is_quiet: bool) -> Reaction {
+    if p.is_sent { return goes([]) }
+    if key == terminal.KEY_ESCAPE {
+        s.preview = .None
+        s.top = 0
+        return goes([])
+    }
+    if key != 'y' { return goes([]) }
+    if s.width < LEAST_WIDTH || s.height < LEAST_HEIGHT || !p.is_read { s.hint = "Read to the last line, then press y"; return goes([]) }
+    if !is_quiet { s.hint = "Wait a second, then press y"; return goes([]) }
+    let q = ask(mut s, p.call.tool, p.call.args, p.confirm)
+    s.wanted = q.number
+    s.preview = .Some(Preview { call: p.call.clone(), confirm: p.confirm.clone(), text: p.text.clone(), is_read: true, is_sent: true })
+    goes([q])
+}
+
+/// An answer or a second that passed.
+pub fn screen_news(mut s: Screen, move news: News, now: u64) -> Reaction {
+    match move news {
+        .Tick => {
+            // Four times a minute is not enough to see an app start, and once a second is too much.
+            if now / 1_000_000_000 % 3 != 0 { return Reaction { action: .None } }
+            goes(refresh(mut s))
+        }
+        .Answer { told } => {
+            s.open = s.open.filter({ t => t != told.tool })
+            read_answer(mut s, told, now)
+            goes([])
+        }
+    }
+}
+
+fn read_answer(mut s: Screen, told: Told, now: u64) {
+    let is_wanted = told.number == s.wanted
+    if told.code != 0 {
+        let why = std.json.decode<Failure>(told.answer) ?? Failure { v: 1, ok: false, code: "NO_ANSWER", cause: "The answer cannot be read", next: [] }
+        if why.code == "SERVER_NOT_RUNNING" || why.code == "NOT_ALLOWED" || why.code == "NO_ANSWER" { s.lost = "${why.code}: ${why.cause}" }
+        if is_wanted && told.tool != "explain" { show_refusal(mut s, told, why, now) }
+        if is_wanted && told.tool == "explain" { s.about = "" }
+        return
+    }
+    s.lost = ""
+    match told.tool {
+        "status" => if (try std.json.decode<StatusReport>(told.answer)) is .Ok(r) { s.status = .Some(r) } else { s.lost = "The answer is from another version" },
+        "apps" => if (try std.json.decode<AppList>(told.answer)) is .Ok(l) {
+            s.apps = l.apps.clone()
+            s.has_apps = true
+            if s.chosen == "" && !s.apps.is_empty() { s.chosen = s.apps[0].app.clone() }
+        } else { s.lost = "The answer is from another version" },
+        "diff" => s.diff = (try std.json.decode<DiffReport>(told.answer)).ok(),
+        "explain" => if is_wanted { s.known = (try std.json.decode<Explanation>(told.answer)).ok() },
+        _ => if is_wanted && (try std.json.decode<ChangeAnswer>(told.answer)) is .Ok(a) { show_change(mut s, told.tool, a, now) },
+    }
+}
+
+/// A preview, or what a change did.
+fn show_change(mut s: Screen, tool: str, a: ChangeAnswer, now: u64) {
+    s.hint = ""
+    s.top = 0
+    s.quiet_since = now
+    if a.confirm != "" && a.effects is .Some(e) {
+        let text: Vec<str> = ["Nothing changed yet. This will happen:"]
+        for l in e.lines { text.push("- $l") }
+        for w in a.warnings { text.push("Warning: $w") }
+        s.preview = .Some(Preview { call: ToolCall { tool: tool.clone() }, confirm: a.confirm.clone(), text })
+        return
+    }
+    s.preview = .None
+    s.said = change_text(a, s.socket).lines()
+}
+
+fn show_refusal(mut s: Screen, told: Told, why: Failure, now: u64) {
+    let was_sent = if s.preview is .Some(p) { p.is_sent } else { false }
+    if (try std.json.decode<ChangeAnswer>(told.answer)) is .Ok(a) {
+        if a.confirm != "" {
+            show_change(mut s, told.tool, a, now)
+            s.hint = "What would happen is different now. Read it again"
+            return
+        }
+    }
+    s.hint = ""
+    s.top = 0
+    s.quiet_since = now
+    s.preview = .None
+    s.said = ["${why.code}: ${why.cause}"]
+    // Nobody can tell a server that did not get the question from one that did it and then stopped.
+    if was_sent && why.code == "SERVER_NOT_RUNNING" { s.said = ["Nobody knows whether this was done, because no answer came.", "Look at the status before you try again."] }
+    if !why.next.is_empty() { s.said.push("Next: ${next_text(why.next)}") }
+}
+
+/// What to print after the screen has closed.
+pub fn screen_end(s: Screen) -> (u8, str) {
+    if s.preview is .Some(p) { if p.is_sent { return (2, failure("RESULT_NOT_KNOWN", "The screen was closed before the answer to ${p.call.tool} came", read_step("status"))) } }
+    (0, "")
+}

@@ -1,0 +1,237 @@
+namespace rosarium
+
+// What the tools answer when they change nothing. Texts from files, commits and the cluster are data.
+// They are shortened, and hold no character that could control a terminal.
+
+@derive(std.Json, std.JsonSchema)
+struct WaitingReport { number: u64, why: str, commit: str, does: Vec<str>, more: u64, loses: Vec<str>, next: Vec<Step> }
+
+@derive(std.Json, std.JsonSchema)
+struct PauseReport { since: str, by: str, next: Vec<Step> }
+
+@derive(std.Json, std.JsonSchema)
+struct StatusReport {
+    v: u64,
+    ok: bool,
+    version: str,
+    running_seconds: u64,
+    /// Whether every app works, nothing waits and nothing is wrong.
+    healthy: bool,
+    repository: str,
+    branch: str,
+    /// The newest commit of the branch, and the one that is in use.
+    newest_commit: str,
+    running_commit: str,
+    /// Whether `hold` keeps it at an earlier commit.
+    held: bool,
+    /// When the branch was read and the cluster compared the last time. Empty when that never worked.
+    branch_read: str,
+    cluster_compared: str,
+    cluster: str,
+    apps_healthy: u64,
+    apps: u64,
+    waiting: Vec<WaitingReport>,
+    paused: Option<PauseReport> = .None,
+    changes_left: Option<u64> = .None,
+    change_limit: u64,
+    /// The public keys for which secrets are encrypted. Empty until the owner has a recovery key.
+    secret_keys: Vec<str>,
+    faults: Vec<Fault>,
+}
+
+@derive(std.Json, std.JsonSchema)
+struct AppList { v: u64, ok: bool, apps: Vec<AppState> }
+
+@derive(std.Json, std.JsonSchema)
+struct ChangeReport { object: str, app: str, does: str, file: str, line: u64, differences: Vec<Difference>, changed_by: str, note: str, waits: bool }
+
+@derive(std.Json, std.JsonSchema)
+struct DiffReport { v: u64, ok: bool, newest_commit: str, running_commit: str, changes: Vec<ChangeReport>, more: u64 }
+
+@derive(std.Json, std.JsonSchema)
+struct PutBackReport { time: str, object: str, changed_by: str, differences: Vec<Difference> }
+
+@derive(std.Json, std.JsonSchema)
+struct Explanation {
+    v: u64,
+    ok: bool,
+    about: str,
+    /// `app`, `commit` or `waiting`.
+    kind: str,
+    cause: str,
+    /// The first line of the message of the commit. Anybody could write it.
+    message: str = "",
+    details: Vec<str> = [],
+    changes: Vec<ChangeReport> = [],
+    put_back: Vec<PutBackReport> = [],
+    faults: Vec<Fault> = [],
+    next: Vec<Step> = [],
+}
+
+@derive(std.Json, std.JsonSchema)
+struct HealthReport { v: u64, ok: bool, healthy: bool, faults: Vec<Fault>, repairs: Vec<str> }
+
+@derive(std.Json, std.JsonSchema)
+struct SyncReport { v: u64, ok: bool, newest_commit: str, running_commit: str, cause: str }
+
+/// How much of a list one answer shows.
+const SHOWN: u64 = 100
+
+fn time_text(seconds: i64) -> str { if seconds == 0 { "" } else { std.time.format_rfc3339(std.time.Timestamp { ns: seconds * 1_000_000_000 }) } }
+
+/// Faults that only the tools look for, besides those of the last round.
+priv fn all_faults(data: str, view: View) -> Vec<Fault> needs { Log, std.sys.Fs } {
+    let faults = view.faults.clone()
+    if view.rounds == 0 { faults.push(Fault { code: "STARTING", cause: "Rosarium has just started, and looks at the cluster for the first time", about: "rosarium", next: [read_step("status")] }) }
+    if data == DATA { if cut_off_fault() is .Some(f) { faults.push(f.clone()) } }
+    if Log.stopped() is .Some(file) { faults.push(Fault { code: "DATA_UNREADABLE", cause: "$file cannot be written", about: file, next: [owner_step("check the free space and the folder $data")] }) }
+    if read_change_limit(data).is_none() { faults.push(Fault { code: "DATA_DAMAGED", cause: "$CHANGE_LIMIT_FILE cannot be read, so the limit is $CHANGES_AN_HOUR", about: CHANGE_LIMIT_FILE, next: [owner_step("sudo rosarium limit $CHANGES_AN_HOUR")] }) }
+    faults
+}
+
+fn waiting_report(w: Waiting) -> WaitingReport {
+    let shown = std.num.min(w.does.len(), SHOWN)
+    WaitingReport { number: w.number, why: w.why.clone(), commit: w.commit.clone(), does: w.does.slice(0, shown), more: w.does.len() - shown, loses: w.loses.clone(), next: [owner_step("sudo rosarium confirm ${w.number}")] }
+}
+
+fn status_answer(place: Place, left: Option<u64>) -> str needs { Hub, Log, std.sys.Fs, std.sys.Clock } {
+    let view = Hub.view()
+    let p = view.progress.clone()
+    let from = view.source ?? Followed { repository: "", branch: "" }
+    let wishes = read_state<Wishes>("${place.data}/$WISHES_FILE") ?? .None
+    let pause = read_pause(place.data)
+    let faults = all_faults(place.data, view)
+    let healthy = view.apps.filter({ a => a.state == "healthy" }).len()
+    std.json.encode(StatusReport {
+        v: 1,
+        ok: true,
+        version: VERSION,
+        running_seconds: (std.sys.Clock.now() - place.started) / 1_000_000_000,
+        healthy: faults.is_empty() && view.waiting.is_empty() && pause.is_none() && healthy == view.apps.len(),
+        repository: from.repository.clone(),
+        branch: from.branch.clone(),
+        newest_commit: p.head.clone(),
+        running_commit: p.running.clone(),
+        held: (wishes ?? Wishes {}).held != "",
+        branch_read: time_text(view.fetched),
+        cluster_compared: time_text(view.compared),
+        cluster: if !view.is_connected { "not connected" } else if faults.any({ f => f.code == "CLUSTER_UNREACHABLE" }) { "not reachable" } else { "connected" },
+        apps_healthy: healthy,
+        apps: view.apps.len(),
+        waiting: view.waiting.map({ w => waiting_report(w) }),
+        paused: pause.map({ move x => PauseReport { since: x.time.clone(), by: x.user.clone(), next: [ask_to_lift()] } }),
+        changes_left: left,
+        change_limit: change_limit(place.data),
+        secret_keys: public_keys(place.data) catch { Closed { .. } => [] },
+        faults,
+    })
+}
+
+fn apps_answer() -> str needs { Hub } { std.json.encode(AppList { v: 1, ok: true, apps: Hub.view().apps }) }
+
+fn change_report(c: Change) -> ChangeReport {
+    ChangeReport {
+        object: name_of(c.id),
+        app: c.app.clone(),
+        does: match c.action { .Make => "make", .Change => "change", .Delete => "delete", .Take => "take over", .Wait => "wait until the cluster has deleted it" },
+        file: visible(c.file),
+        line: c.line,
+        differences: c.differences.clone(),
+        changed_by: visible(shorten(c.by, 100)),
+        note: c.note.clone(),
+        waits: c.waits != "",
+    }
+}
+
+fn diff_answer(app: str) -> str needs { Hub } {
+    let view = Hub.view()
+    if app != "" && !knows_app(view, app) { return no_such(app) }
+    let found = view.changes.filter({ c => app == "" || c.app == app })
+    let shown = std.num.min(found.len(), SHOWN)
+    std.json.encode(DiffReport { v: 1, ok: true, newest_commit: view.progress.head.clone(), running_commit: view.progress.running.clone(), changes: found.slice(0, shown).map({ c => change_report(c) }), more: found.len() - shown })
+}
+
+priv fn knows_app(view: View, app: str) -> bool { view.apps.any({ a => a.app == app }) || view.changes.any({ c => c.app == app }) }
+
+priv fn no_such(about: str) -> str { failure("NOT_FOUND", "There is no app, commit or waiting number ${quoted(shorten(about, 100))}", read_step("apps")) }
+
+/// Why an app or a commit is as it is, or what waits under a number.
+fn explain_answer(place: Place, about: str) -> str needs { Hub, std.sys.Process } {
+    let view = Hub.view()
+    let p = view.progress.clone()
+    let answer = Explanation { v: 1, ok: true, about: about.clone(), kind: "", cause: "" }
+    let number: Option<u64> = try std.num.parse_u64(about)
+    if number is .Some(number) {
+        for w in view.waiting {
+            if w.number != number { continue }
+            answer.kind = "waiting"
+            answer.cause = "This waits for the owner, because ${w.why}"
+            answer.details = waiting_report(w).does
+            for l in w.loses { answer.details.push("Lost for good: $l") }
+            answer.next = [owner_step("sudo rosarium confirm $number")]
+            return std.json.encode(answer)
+        }
+    }
+    if knows_app(view, about) {
+        answer.kind = "app"
+        answer.cause = "The app is deleted by the newest commit"
+        for a in view.apps { if a.app == about { answer.cause = if a.why == "" { "The app is ${a.state}, with its files from commit ${a.commit}" } else { "The app is ${a.state}: ${a.why}" } } }
+        for g in p.good { if g.app == about { answer.details.push("It last worked with its files from commit ${g.commit}") } }
+        for f in p.fallen { if f.app == about { answer.details.push("Commit ${f.commit} failed at ${time_text(f.time)}: ${f.why}") } }
+        answer.changes = view.changes.filter({ c => c.app == about }).map({ c => change_report(c) })
+        answer.put_back = p.put_back.filter({ b => b.app == about }).map({ b => PutBackReport { time: time_text(b.time), object: name_of(b.id), changed_by: visible(shorten(b.by, 100)), differences: b.differences.clone() } })
+        answer.faults = view.faults.filter({ f => f.about == about || app_of(f.about) == .Some(about.clone()) })
+        for f in answer.faults { for s in f.next { if s.action != "explain $about" && !answer.next.contains(s) { answer.next.push(s.clone()) } } }
+        if !answer.changes.is_empty() { answer.next.push(read_step("diff $about")) }
+        if p.fallen.any({ f => f.app == about }) { answer.next.push(Step { action: "repair the files of the app in a new commit", needs: "operate" }) }
+        return std.json.encode(answer)
+    }
+    let commit = full_commit(place.data, about)
+    if commit == "" { return no_such(about) }
+    answer.kind = "commit"
+    answer.message = subject_of(place.data, commit)
+    answer.cause = if commit == p.running { "This commit is in use" } else if commit == p.head { "This is the newest commit, and it is not in use" } else if p.worked.any({ w => w.commit == commit }) { "This is an earlier commit, with which every app worked" } else { "This is an earlier commit" }
+    for w in p.worked { if w.commit == commit { answer.details.push("Every app worked with it at ${time_text(w.time)}") } }
+    for f in p.fallen { if f.commit == commit { answer.details.push("The app ${f.app} does not work with it: ${f.why}") } }
+    // A broken file is only known for the commits that were tried now.
+    if commit == p.head || commit == p.running { answer.faults = view.faults.filter({ f => f.code != "NOT_SET_UP" }) }
+    for w in view.waiting { if w.commit == commit { answer.next.push(read_step("explain ${w.number}")) } }
+    std.json.encode(answer)
+}
+
+/// The commit that starts with `about`, or an empty text.
+fn full_commit(data: str, about: str) -> str needs { std.sys.Process } {
+    if about.len() < 7 || about.len() > 64 { return "" }
+    for c in std.bytes.of_str(about) { if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') { return "" } }
+    let found = std.text.from_utf8_lossy(git(data, [], ["rev-parse", "--verify", "--quiet", "--end-of-options", "$about^{commit}"], LOOK_NS) catch { GitFailed { .. } => return "" }).trim().clone()
+    if is_commit(found) { found } else { "" }
+}
+
+/// Lets a round run now, and waits until it is done. False means that it takes longer.
+priv fn round_now() -> bool needs { Hub, std.sys.Clock } {
+    let ticket = Hub.wake(true)
+    for _ in 0..450 {
+        if Hub.finished() >= ticket { return true }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+    false
+}
+
+fn sync_answer() -> str needs { Hub, std.sys.Clock } {
+    let is_done = round_now()
+    let view = Hub.view()
+    let cause = if !is_done { "Rosarium still works on it. Look at status in a minute" } else if view.faults.is_empty() { "The branch was read, and the cluster compared" } else { "${view.faults[0].code}: ${view.faults[0].cause}" }
+    std.json.encode(SyncReport { v: 1, ok: true, newest_commit: view.progress.head.clone(), running_commit: view.progress.running.clone(), cause })
+}
+
+/// Looks for faults now. `healthy` is false when there is one.
+fn doctor_answer(place: Place) -> str needs { Hub, Log, std.sys.Fs, std.sys.Clock } {
+    let _ = round_now()
+    let view = Hub.view()
+    let faults = all_faults(place.data, view)
+    for n in view.notes { faults.push(n.clone()) }
+    if (try public_keys(place.data)) is .Err(c) { faults.push(Fault { code: c.code.clone(), cause: "No secret can be encrypted: ${c.why}", about: "secrets", next: [owner_step(if std.sys.Fs.exists("${place.data}/$RECOVERY_FILE") ?? false { "sudo rosarium recovery-key --restore" } else { "sudo rosarium recovery-key" })] }) }
+    if read_pause(place.data).is_some() { faults.push(Fault { code: "CHANGES_PAUSED", cause: PAUSED_CAUSE, about: "cluster", next: [ask_to_lift()] }) }
+    for w in view.waiting { faults.push(Fault { code: "WAITING_FOR_OWNER", cause: "Number ${w.number} waits, because ${w.why}", about: "number ${w.number}", next: [read_step("explain ${w.number}")] }) }
+    std.json.encode(HealthReport { v: 1, ok: true, healthy: faults.is_empty(), faults, repairs: plan_repair(place.data).effects.lines })
+}

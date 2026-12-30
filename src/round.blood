@@ -1,0 +1,534 @@
+namespace rosarium
+
+// One thread runs this. It makes the cluster match the repository, and everything it decides on
+// depends only on files on the disk and on the cluster. So after a crash it goes on by itself.
+
+/// How fast things happen. Only tests use other values.
+@derive(std.Eq, Copy)
+pub struct Pace {
+    /// Seconds between two looks at the branch and the cluster.
+    interval: i64 = 60,
+    /// How long an app may take to become healthy, and how long it must then stay so.
+    patience: i64 = 600,
+    settle: i64 = 20,
+    /// Whether the repository can be a local folder.
+    is_test: bool = false,
+}
+
+/// How often a change from outside is put back in an hour. After that, the object is left alone.
+const PUT_BACK_AN_HOUR: u64 = 3
+const HOUR_S: i64 = 3600
+/// How many commits and changes are remembered.
+const KEPT: u64 = 20
+
+/// What only matters until the program ends.
+pub struct Memory {
+    saved: str = "",
+    /// Files by their number, still encrypted.
+    blobs: Map<str, Vec<u8>> = Map.new(),
+    fetched: i64 = 0,
+    git_fault: str = "",
+    /// A commit that would replace the history.
+    rewritten: str = "",
+    /// Whether the cluster or the owner stopped the work since the last look at health.
+    was_away: bool = true,
+    /// Apps with an object that the cluster refused.
+    refused: Map<str, str> = Map.new(),
+    watched: Vec<Watched> = [],
+    /// Whether an app went back, so that another round is needed at once.
+    is_next_now: bool = false,
+}
+
+/// An object whose health counts.
+pub struct Watched { id: Id, app: str, path: str }
+
+fn now_s() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000_000 }
+
+priv fn owner_step(action: str) -> Step { Step { action: action.clone(), needs: "owner" } }
+priv fn read_step(action: str) -> Step { Step { action: action.clone(), needs: "read" } }
+
+/// Everything that is ready to be applied from one commit.
+struct Ready { commit: str, targets: Vec<Version>, fallen: Vec<Fallen>, found: Compared, closed: Vec<Fault>, notes: Vec<Fault> }
+
+/// Reads the files of a commit, with older files for apps that went back, and compares them.
+priv fn prepare(data: str, commit: str, p: Progress, own: Vec<Owned>, mut m: Memory) -> Ready needs { Cluster, std.sys.Process, std.sys.Fs } fails { GitFailed, Unreachable, Invalid } {
+    let files = list_files(data, commit)?
+    let closed: Vec<Fault> = []
+    let closed_apps: Vec<str> = []
+    let fallen: Vec<Fallen> = []
+    for f in p.fallen {
+        // Other files may work, so they are tried.
+        if app_print(files, f.app) != f.print { continue }
+        fallen.push(f.clone())
+        if f.to == "" { continue }
+        if !has_commit(data, f.to) {
+            closed_apps.push(f.app.clone())
+            closed.push(Fault { code: "COMMIT_MISSING", cause: "The app went back to commit ${f.to}, which is no longer in the repository, so nothing of the app ${f.app} changes", about: f.app.clone(), next: [Step { action: "continue", needs: "operate" }] })
+            continue
+        }
+        let kept = files.filter({ x => app_of(x.path) != .Some(f.app.clone()) })
+        for old in list_files(data, f.to)? { if app_of(old.path) == .Some(f.app.clone()) { kept.push(old.clone()) } }
+        files = kept
+    }
+    let targets: Vec<Version> = []
+    for app in apps_in(files) {
+        let from = commit.clone()
+        for f in fallen { if f.app == app && f.to != "" { from = f.to.clone() } }
+        targets.push(Version { app: app.clone(), commit: from, print: app_print(files, app) })
+    }
+    let used: Map<str, Vec<u8>> = Map.new()
+    let sources: Vec<Source> = []
+    for f in files {
+        let bytes = if m.blobs.lookup(f.blob) is .Some(b) { b } else { read_blob(data, f.blob)? }
+        used.insert(f.blob.clone(), bytes.clone())
+        let app = app_of(f.path) ?? ""
+        if f.path.ends_with(".age") {
+            let opened = try open_secret(data, bytes)
+            match move opened {
+                .Ok(text) => sources.push(Source { path: f.path.clone(), text, is_secret: true }),
+                .Err(Closed { code, why }) => {
+                    if !closed_apps.contains(app) { closed_apps.push(app.clone()) }
+                    closed.push(Fault { code: code.clone(), cause: "$why, so nothing of the app $app changes", about: visible(f.path), next: if code == "KEY_MISSING" { [owner_step("sudo rosarium recovery-key --restore")] } else { [Step { action: "secret", needs: "operate" }] } })
+                }
+            }
+            continue
+        }
+        let text = std.text.from_utf8(bytes) catch { std.Malformed { .. } => fail Invalid { file: visible(f.path), line: 0, why: "the file is not valid text" } }
+        sources.push(Source { path: f.path.clone(), text })
+    }
+    m.blobs = used
+    let objects = read_objects(sources.filter({ s => !closed_apps.contains(app_of(s.path) ?? "") }))?
+    let notes: Vec<Fault> = []
+    for o in objects {
+        if plain_secret(o) is .Some(f) { notes.push(f.clone()) }
+    }
+    let found = compare_all(objects, own, closed_apps)?
+    judge(mut found.changes, found.objects, p.waited, mut found.kinds)?
+    Ready { commit: commit.clone(), targets, fallen, found, closed, notes }
+}
+
+/// Stands for one exact change. The commit from which the files of the app come says what is applied.
+priv fn print_of(r: Ready, c: Change) -> str {
+    let from: str = ""
+    for t in r.targets { if t.app == c.app { from = t.commit.clone() } }
+    sha256_hex(std.bytes.of_str("${r.commit} $from ${std.json.encode(c)}"))
+}
+
+/// The number under which the owner sees something. The same thing keeps its number.
+priv fn number_for(mut p: Progress, hash: str) -> u64 {
+    for n in p.numbers { if n.hash == hash { return n.number } }
+    let number = p.next_number
+    p.next_number += 1
+    p.numbers.push(Numbered { hash: hash.clone(), number })
+    if p.numbers.len() > 100 { p.numbers = p.numbers.slice(1, p.numbers.len()) }
+    number
+}
+
+fn change_line(c: Change) -> str {
+    let does: str = match c.action { .Make => "makes", .Change => "changes", .Delete => "deletes", .Take => "takes over", .Wait => "waits until the cluster has deleted" }
+    let more: str = if c.differences.is_empty() { "" } else { ": ${std.text.join(c.differences.map({ d => "${d.at} from ${d.before} to ${d.after}" }), ", ")}" }
+    "$does ${name_of(c.id)}${if c.action == .Take && c.by != "" { ", which ${c.by} manages," } else { "" }}$more"
+}
+
+/// `says` is what the owner reads besides the changes. With other words or another commit, it is another question.
+priv fn waiting_of(mut p: Progress, why: str, r: Ready, changes: Vec<Change>, says: Vec<str>) -> Waiting {
+    let prints = changes.map({ c => print_of(r, c) })
+    let hash = sha256_hex(std.bytes.of_str("$why ${r.commit} ${std.text.join(prints, " ")} ${std.text.join(says, " ")}"))
+    let does = changes.map({ c => change_line(c) })
+    for s in says { does.push(s.clone()) }
+    let loses: Vec<str> = []
+    // A claim is also in the list of its namespace.
+    for c in changes { for l in c.loses { if !loses.contains(l) { loses.push(l.clone()) } } }
+    Waiting { number: number_for(mut p, hash), why: why.clone(), commit: r.commit.clone(), does, loses, hash, prints }
+}
+
+/// Sorts out what waits. The rest is returned with whether the owner had to confirm it.
+priv fn sort_waiting(mut p: Progress, w: Wishes, r: Ready, mut view: View) -> Vec<Change> {
+    let commit = r.commit.clone()
+    let approved: Vec<str> = []
+    // A confirmed change that is no longer needed was done. When it is needed again, the owner is asked again.
+    let prints = r.found.changes.map({ c => print_of(r, c) })
+    let used: Vec<str> = p.used.filter({ u => u == accepted_mark(w) })
+    for a in w.approvals { if p.used.contains("${a.turn} ${a.hash}") { used.push("${a.turn} ${a.hash}") } }
+    for a in w.approvals { for x in a.prints { if p.used.contains("${a.turn} $x") || !prints.contains(x) { used.push("${a.turn} $x") } } }
+    p.used = used
+    if !p.started {
+        // Without apps there is nothing to look at yet. Files that cannot be read may hold anything.
+        if r.found.changes.is_empty() && (r.targets.is_empty() || !r.closed.is_empty()) { return [] }
+        let says: Vec<str> = r.closed.map({ f => "cannot show what the app ${app_of(f.about) ?? f.about} changes, because ${f.about} cannot be read now. When it can, all files of the app are applied without this question" })
+        if r.found.changes.is_empty() { says.push("changes nothing now, because the cluster is like the files. Later commits are then applied by themselves") }
+        let first = waiting_of(mut p, "this is the first look at the repository", r, r.found.changes, says)
+        // An answer without changes would count as one about the history.
+        if first.prints.is_empty() { first.prints = ["nothing is different"] }
+        if !w.approvals.any({ a => a.commit == commit && a.hash == first.hash && !p.used.contains("${a.turn} ${a.hash}") }) {
+            view.waiting.push(first)
+            return []
+        }
+        p.started = true
+    }
+    for a in w.approvals { if a.commit == commit { for x in a.prints { if !p.used.contains("${a.turn} $x") { approved.push(x.clone()) } } } }
+    let free: Vec<Change> = []
+    let groups: Map<str, Vec<Change>> = Map.new()
+    let still: Vec<Id> = []
+    for c in r.found.changes {
+        if c.waits == "" || approved.contains(print_of(r, c)) { free.push(c.clone()); continue }
+        if c.action == .Delete { still.push(c.id.clone()) }
+        let why: str = if c.waits == WAITS_DATA { "the app ${c.app} would lose stored data" } else if c.waits == WAITS_OTHER { "something else made these objects, and the app ${c.app} wants them" } else { "many objects would be deleted at once" }
+        let all = groups.lookup(why) ?? []
+        all.push(c.clone())
+        groups.insert(why, all)
+    }
+    p.waited = still
+    for why in groups.keys_view() { view.waiting.push(waiting_of(mut p, why, r, groups.lookup(why) ?? [], [])) }
+    free
+}
+
+/// Stands for the new history that the owner accepted.
+priv fn accepted_mark(w: Wishes) -> str { "history ${w.accepted_turn} ${w.accepted}" }
+
+/// Reads the branch. A commit that does not follow from the last one is only remembered.
+priv fn look_at_branch(data: str, from: Followed, pace: Pace, w: Wishes, mut p: Progress, mut m: Memory) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    try {
+        let head = fetch_head(data, from, pace.is_test)?
+        m.fetched = now_s()
+        m.git_fault = ""
+        m.rewritten = ""
+        if head == p.head { return }
+        let is_accepted = w.accepted == head && !p.used.contains(accepted_mark(w))
+        if p.head == "" || is_accepted || contains_commit(data, head, p.head) {
+            p.head = head
+            // It was an answer about the history of that moment.
+            if w.accepted != "" && !p.used.contains(accepted_mark(w)) { p.used.push(accepted_mark(w)) }
+        } else { m.rewritten = head }
+    } catch { GitFailed { why } => m.git_fault = why }
+}
+
+/// Does everything once, and tells the tools what it found.
+priv fn do_round(data: str, pace: Pace, mut p: Progress, mut m: Memory, with_fetch: bool, is_connected: bool) needs { Cluster, OwnList, Hub, Log, std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let before = Hub.view()
+    let view = View { apps: before.apps.clone(), changes: before.changes.clone(), compared: before.compared, is_connected, rounds: before.rounds + 1 }
+    // Reading a large repository for the first time takes minutes. Nobody should think that it was not chosen.
+    let source = read_state<Followed>("$data/$SOURCE_FILE") ?? .None
+    if source is .Some(from) {
+        if source != before.source { Hub.set_view(View { source: .Some(from.clone()), is_connected, rounds: before.rounds, faults: if before.rounds == 0 { [] } else { [Fault { code: "STARTING", cause: "The repository is read for the first time. A large one takes some minutes", about: "repository", next: [read_step("status")] }] } }) }
+    }
+    try { round_inner(data, pace, mut p, mut m, with_fetch, mut view)? } catch {
+        Unreachable { why } => {
+            m.was_away = true
+            view.faults.push(if is_connected { Fault { code: "CLUSTER_UNREACHABLE", cause: why, about: "cluster", next: [owner_step("sudo systemctl status k3s")] } } else { Fault { code: "NOT_SET_UP", cause: "No cluster is connected", about: "cluster", next: [owner_step("sudo rosarium connect")] } })
+        }
+        // Everything in the copy is in the repository too, so the next look fetches it again.
+        GitFailed { why } => {
+            view.faults.push(Fault { code: "COPY_DAMAGED", cause: "The copy of the repository cannot be read: $why. Rosarium fetches it again", about: "repository", next: [Step { action: "sync", needs: "operate" }] })
+            // Without the repository, a damaged copy is better than none.
+            if m.git_fault == "" {
+                std.sys.Fs.remove_tree("$data/$REPO_FOLDER") ?? ()
+                m.fetched = 0
+            }
+        }
+        Lost { path } => view.faults.push(Fault { code: "DATA_DAMAGED", cause: "$path cannot be read, so nothing is changed", about: path.clone(), next: [Step { action: "doctor --repair", needs: "operate" }] }),
+        std.sys.IoError { path, .. } => view.faults.push(Fault { code: "DATA_UNREADABLE", cause: "$path cannot be read or written, so nothing is changed", about: path.clone(), next: [owner_step("check the free space and the folder $data")] }),
+    }
+    save_progress(data, p, mut m) catch { std.sys.IoError { path, .. } => view.faults.push(Fault { code: "DATA_UNREADABLE", cause: "$path cannot be written", about: path.clone(), next: [owner_step("check the free space and the folder $data")] }) }
+    view.progress = p.clone()
+    view.fetched = m.fetched
+    for f in view.faults { if !before.faults.contains(f) { log_event(Event { event: "fault", about: f.about.clone(), code: f.code.clone(), cause: f.cause.clone() }) } }
+    for x in view.waiting { if !before.waiting.any({ o => o.number == x.number }) { log_event(Event { event: "waits for the owner", about: "number ${x.number}", code: "WAITING_FOR_OWNER", cause: x.why.clone() }) } }
+    Hub.set_view(view)
+}
+
+/// Saves what must survive a crash, when it changed.
+priv fn save_progress(data: str, p: Progress, mut m: Memory) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let text = std.json.encode(p)
+    if text == m.saved { return }
+    std.sys.Fs.write_durable("$data/$PROGRESS_FILE", std.bytes.of_str(text), .Stable)?
+    m.saved = text
+}
+
+priv fn round_inner(data: str, pace: Pace, mut p: Progress, mut m: Memory, with_fetch: bool, mut view: View) needs { Cluster, OwnList, Log, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Unreachable, GitFailed, Lost, std.sys.IoError } {
+    let .Some(from) = read_state<Followed>("$data/$SOURCE_FILE")? else {
+        view.faults.push(Fault { code: "NOT_SET_UP", cause: "Rosarium follows no repository yet", about: "repository", next: [owner_step("sudo rosarium follow REPOSITORY BRANCH")] })
+        return
+    }
+    view.source = .Some(from.clone())
+    let w = read_state<Wishes>("$data/$WISHES_FILE")? ?? Wishes {}
+    // Another repository or cluster is a new beginning, which the owner confirms.
+    let access = read_access(data) ?? Access { server: "", ca: "", token: "" }
+    // A cluster that is installed again can have the same address, but never the same account.
+    let key = "${from.repository} ${from.branch} ${from.after} ${access.server} ${sha256_hex(std.bytes.of_str("${access.ca} ${access.token}"))[..16]}"
+    if p.source != key {
+        // Every answer from before was about something else, also when a backup brought it back.
+        let used: Vec<str> = if w.accepted == "" { [] } else { [accepted_mark(w)] }
+        for a in w.approvals { used.push("${a.turn} ${a.hash}"); for x in a.prints { used.push("${a.turn} $x") } }
+        p = Progress { source: key, next_number: p.next_number, tries: w.tries, used }
+        m.fetched = 0
+    }
+    if with_fetch || m.fetched == 0 || w.accepted == m.rewritten && m.rewritten != "" { look_at_branch(data, from, pace, w, mut p, mut m) }
+    if m.git_fault != "" { view.faults.push(Fault { code: "GIT_UNREACHABLE", cause: "New commits cannot be read: ${m.git_fault}", about: from.repository.clone(), next: [read_step("doctor")] }) }
+    if m.rewritten != "" {
+        let hash = sha256_hex(std.bytes.of_str("history ${p.head} ${m.rewritten}"))
+        let number = number_for(mut p, hash)
+        view.waiting.push(Waiting { number, why: "the history of the branch was rewritten", commit: m.rewritten.clone(), does: ["follows commit ${m.rewritten}, which does not contain ${p.head}. This could be an attack"], loses: [], hash, prints: [] })
+        view.faults.push(Fault { code: "HISTORY_CHANGED", cause: "The branch no longer contains commit ${p.head}, so nothing new is applied", about: from.branch.clone(), next: [owner_step("sudo rosarium confirm $number")] })
+    }
+    if p.head == "" { return }
+    if w.tries != p.tries {
+        p.tries = w.tries
+        p.fallen = []
+        p.put_back = []
+    }
+    let own = read_own(data)?
+    let choices: Vec<str> = [if w.held != "" { w.held.clone() } else { p.head.clone() }]
+    if p.running != "" { choices.push(p.running.clone()) }
+    if p.worked.len() > 0 { choices.push(p.worked[p.worked.len() - 1].commit.clone()) }
+    // The old commit was lost with the copy, and the server has only the new history. Nothing can be
+    // compared until the owner accepts that or somebody brings the old one back.
+    if m.rewritten != "" && !choices.any({ c => has_commit(data, c) }) { return }
+    let ready: Option<Ready> = .None
+    for i in 0..choices.len() {
+        if ready.is_some() || choices[..i].any({ c => c == choices[i] }) || i > 0 && !has_commit(data, choices[i]) { continue }
+        let tried: Option<Ready> = try { .Some(prepare(data, choices[i], p, own, mut m)?) } catch {
+            Invalid { file, line, why } => {
+                view.faults.push(Fault { code: "FILE_INVALID", cause: "${if line > 0 { "line $line: " } else { "" }}$why. Nothing of commit ${choices[i]} is applied", about: file.clone(), next: [read_step("explain ${choices[i]}")] })
+                .None
+            }
+            GitFailed { why } => fail GitFailed { why }
+            Unreachable { why } => fail Unreachable { why }
+        }
+        ready = tried
+    }
+    let .Some(r) = ready else { return }
+    view.compared = now_s()
+    // What is gone from the cluster leaves the list, too.
+    if r.found.own != own { OwnList.save(r.found.own)? }
+    for f in r.closed { view.faults.push(f.clone()) }
+    view.notes = r.notes.clone()
+    if r.commit != p.running { log_event(Event { event: "commit chosen", about: r.commit.clone() }) }
+    p.running = r.commit.clone()
+    // Another commit is only used because the wanted one cannot be read. That says nothing new about
+    // what failed, and without it the broken version would be tried without end.
+    if r.commit == choices[0] { p.fallen = r.fallen.clone() }
+    set_trials(mut p, r.targets)
+    let free = sort_waiting(mut p, w, r, mut view)
+    save_progress(data, p, mut m)?
+    let left = apply_free(data, free, r, mut p, mut m, mut view)?
+    // What is still different: everything that waits, and what could not be done.
+    view.changes = r.found.changes.filter({ c => !free.contains(c) || left.contains(c.id) })
+    if !p.started {
+        view.apps = r.targets.map({ t => AppState { app: t.app.clone(), state: "waiting", commit: t.commit.clone(), why: "the owner has not confirmed the first look yet", objects: 0 } })
+        return
+    }
+    m.watched = []
+    for o in r.found.objects {
+        if !has_health(o.id) || r.found.changes.any({ c => c.id == o.id && c.action == .Take && !free.contains(c) }) { continue }
+        if r.found.kinds.find(o.id.group, o.version, o.id.kind)? is .Some(kind) { m.watched.push(Watched { id: o.id.clone(), app: o.app.clone(), path: path_of(kind, o.id.space, o.id.name) }) }
+    }
+    m.is_next_now = look_at_apps(data, pace, r.targets, r.found.objects, mut p, mut m, mut view)?
+    let is_all_good = !view.apps.is_empty() && r.closed.is_empty() && p.trials.is_empty() && p.fallen.is_empty() && !view.apps.any({ a => a.state != "healthy" }) && view.waiting.is_empty() && view.changes.is_empty()
+    if is_all_good && (p.worked.is_empty() || p.worked[p.worked.len() - 1].commit != p.running) {
+        p.worked = p.worked.filter({ x => x.commit != p.running })
+        p.worked.push(Worked { commit: p.running.clone(), time: now_s() })
+        if p.worked.len() > KEPT { p.worked = p.worked.slice(1, p.worked.len()) }
+        log_event(Event { event: "commit works", about: p.running.clone() })
+    }
+}
+
+/// Puts apps with new files on trial.
+priv fn set_trials(mut p: Progress, targets: Vec<Version>) {
+    let trials: Vec<Trial> = []
+    for t in targets {
+        if p.good.any({ g => g.app == t.app && g.print == t.print }) || p.fallen.any({ f => f.app == t.app }) { continue }
+        let old = p.trials.filter({ x => x.app == t.app && x.print == t.print })
+        trials.push(if old.is_empty() { Trial { app: t.app.clone(), commit: t.commit.clone(), print: t.print.clone(), since: 0 } } else { old[0].clone() })
+    }
+    p.trials = trials
+    p.good = p.good.filter({ g => targets.any({ t => t.app == g.app }) })
+}
+
+/// Applies changes, and returns the objects with which it did not work.
+priv fn apply_free(data: str, free: Vec<Change>, r: Ready, mut p: Progress, mut m: Memory, mut view: View) -> Vec<Id> needs { Cluster, OwnList, Log, std.sys.Fs, std.sys.Clock } fails { Unreachable, std.sys.IoError } {
+    let left: Vec<Id> = []
+    let own = r.found.own.clone()
+    let kinds = r.found.kinds.clone()
+    let state = "${r.commit} ${std.text.join(r.targets.map({ t => t.print.clone() }), " ")} ${p.tries}"
+    let is_from_outside = p.applied == state
+    let now = now_s()
+    m.refused = Map.new()
+    p.put_back = p.put_back.filter({ b => b.time > now - 24 * HOUR_S })
+    for c in free {
+        if c.action == .Wait { left.push(c.id.clone()); continue }
+        // Looked at before every single change, so that the emergency stop works at once.
+        if is_paused(data) || std.tasks.scope_cancelled() { left.push(c.id.clone()); continue }
+        if is_from_outside && c.waits == "" && c.action != .Delete {
+            let count = p.put_back.filter({ b => b.id == c.id && b.time > now - HOUR_S }).len()
+            if count >= PUT_BACK_AN_HOUR {
+                view.faults.push(Fault { code: "REPAIR_STOPPED", cause: "${if c.by == "" { "Something" } else { c.by.clone() }} keeps changing ${name_of(c.id)}. It was put back $count times in an hour, and is left as it is now", about: c.app.clone(), next: [read_step("explain ${c.app}"), Step { action: "continue", needs: "operate" }] })
+                left.push(c.id.clone())
+                continue
+            }
+        }
+        try {
+            apply_change(c, r.found.objects, mut kinds, mut own)?
+            if is_from_outside && c.waits == "" && c.action != .Delete {
+                p.put_back.push(PutBack { time: now, id: c.id.clone(), app: c.app.clone(), by: c.by.clone(), differences: c.differences.clone() })
+                if p.put_back.len() > KEPT * 5 { p.put_back = p.put_back.slice(1, p.put_back.len()) }
+                log_event(Event { event: "put back", about: name_of(c.id), cause: if c.by == "" { "it was changed or deleted" } else { "it was changed with ${c.by}" } })
+            } else { log_event(Event { event: match c.action { .Make => "made", .Delete => "deleted", .Take => "taken over", _ => "changed" }, about: name_of(c.id) }) }
+        } catch {
+            NotDone { code, why } => {
+                left.push(c.id.clone())
+                m.refused.insert(c.app.clone(), why.clone())
+                view.faults.push(Fault { code, cause: why, about: c.app.clone(), next: [read_step("explain ${c.app}")] })
+            }
+            Unreachable { why } => fail Unreachable { why }
+            std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path }
+        }
+    }
+    // An object that the cluster is still deleting can stay for long, and was done as far as possible.
+    let is_done = free.all({ c => c.action == .Wait || !left.contains(c.id) })
+    if is_done && !free.is_empty() || r.found.changes.is_empty() { p.applied = state }
+    left
+}
+
+/// Looks at the health of every app, and decides which one worked and which goes back. Returns
+/// whether another round is needed now.
+priv fn look_at_apps(data: str, pace: Pace, targets: Vec<Version>, objects: Vec<Object>, mut p: Progress, mut m: Memory, mut view: View) -> bool needs { Cluster, Log, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Unreachable } {
+    let now = now_s()
+    let paused = is_paused(data)
+    let is_away = m.was_away || paused
+    let again = false
+    let apps: Vec<AppState> = []
+    for t in targets {
+        let state = AppState { app: t.app.clone(), state: "healthy", commit: t.commit.clone(), why: "", objects: objects.filter({ o => o.app == t.app }).len() }
+        let is_failed = false
+        if m.refused.lookup(t.app) is .Some(why) { state.why = why; is_failed = true }
+        for x in m.watched {
+            if x.app != t.app || is_failed { continue }
+            let (status, now_there) = ask_json(x.path)?
+            match health_of(x.id, if status == 200 { now_there } else { .Null }) {
+                .Good => {}
+                .Starting { why } => if state.why == "" { state.why = with_reasons(why, x.id, now_there) },
+                .Failed { why } => { state.why = with_reasons(why, x.id, now_there); is_failed = true }
+            }
+        }
+        if state.why != "" { state.state = "not healthy" }
+        if view.waiting.any({ q => q.why.contains("the app ${t.app} ") }) && state.why == "" { state.state = "waiting"; state.why = "a part of it waits for the owner" }
+        for f in view.faults { if f.code == "SECRET_CANNOT_BE_OPENED" || f.code == "KEY_MISSING" { if app_of(f.about) == .Some(t.app.clone()) { state.state = "not readable"; state.why = f.cause.clone() } } }
+        let at = p.trials.find_index({ x => x.app == t.app && x.print == t.print })
+        // Its new files are not all in use while a part waits, so nobody knows yet whether they work.
+        // What is in use already can still break it, and then it goes back without waiting for the owner.
+        let is_open = view.changes.any({ c => c.app == t.app && c.waits != "" && c.action != .Delete })
+        if at is .Some(i) {
+            if p.trials[i].since == 0 || p.trials[i].since > now || is_away || is_open && state.state != "not healthy" { p.trials[i].since = now; p.trials[i].good_since = 0 }
+            if state.state == "not healthy" {
+                p.trials[i].good_since = 0
+                let is_late = now - p.trials[i].since >= pace.patience
+                if !is_failed && !is_late { state.state = "starting" } else if !paused {
+                    fall_back(data, t, "${if is_failed { "" } else { "after ${pace.patience / 60} minutes, " }}${state.why}", mut p)
+                    again = true
+                }
+            } else if state.state != "not readable" && !paused && !is_open {
+                if p.trials[i].good_since == 0 { p.trials[i].good_since = now }
+                if now - p.trials[i].good_since >= pace.settle {
+                    p.good = p.good.filter({ g => g.app != t.app })
+                    p.good.push(t.clone())
+                    log_event(Event { event: "app works", about: t.app.clone() })
+                } else { state.state = "starting"; state.why = "it must stay healthy for ${pace.settle} seconds" }
+            }
+        }
+        for f in p.fallen {
+            if f.app != t.app { continue }
+            // An app that never worked can still start later.
+            if f.to == "" && f.print == t.print && state.state == "healthy" {
+                p.good = p.good.filter({ g => g.app != t.app })
+                p.good.push(t.clone())
+                continue
+            }
+            state.why = f.why.clone()
+            state.state = if f.to == "" { "not healthy" } else { "went back" }
+            view.faults.push(Fault { code: "APP_NOT_HEALTHY", cause: "Commit ${f.commit} does not work: ${f.why}. ${if f.to == "" { "It never worked before, so there is nothing to go back to" } else { "The files from commit ${f.to} are back" }}", about: f.app.clone(), next: [read_step("explain ${f.app}")] })
+        }
+        if state.state == "not healthy" && at.is_none() && !p.fallen.any({ f => f.app == t.app }) { view.faults.push(Fault { code: "APP_NOT_HEALTHY", cause: "It worked with these files before: ${state.why}", about: t.app.clone(), next: [read_step("explain ${t.app}")] }) }
+        apps.push(state)
+    }
+    m.was_away = paused
+    p.fallen = p.fallen.filter({ f => f.to != "" || !p.good.any({ g => g.app == f.app && g.print == f.print }) })
+    p.trials = p.trials.filter({ x => !p.good.any({ g => g.app == x.app && g.print == x.print }) && !p.fallen.any({ f => f.app == x.app }) })
+    view.apps = apps
+    again
+}
+
+priv fn with_reasons(why: str, id: Id, now: std.json.Value) -> str needs { Cluster } {
+    let reasons = pod_reasons(id, now)
+    if reasons.is_empty() { why.clone() } else { "$why (${std.text.join(reasons, "; ")})" }
+}
+
+priv fn fall_back(data: str, t: Version, why: str, mut p: Progress) needs { Log, std.sys.Process, std.sys.Clock } {
+    let to: str = ""
+    for g in p.good { if g.app == t.app && has_commit(data, g.commit) { to = g.commit.clone() } }
+    p.fallen = p.fallen.filter({ f => f.app != t.app })
+    p.fallen.push(Fallen { app: t.app.clone(), commit: t.commit.clone(), print: t.print.clone(), to: to.clone(), why: why.clone(), time: now_s() })
+    log_event(Event { event: if to == "" { "app does not work" } else { "app goes back" }, about: t.app.clone(), code: "APP_NOT_HEALTHY", cause: why.clone() })
+}
+
+/// Looks only at apps on trial, between two rounds. Returns whether a round is needed now.
+priv fn look_again(data: str, pace: Pace, mut p: Progress, mut m: Memory) -> bool needs { Cluster, Hub, Log, std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let view = Hub.view()
+    let targets = view.apps.map({ a => Version { app: a.app.clone(), commit: a.commit.clone(), print: (p.trials.filter({ t => t.app == a.app }).get_cloned(0) ?? Trial { app: "", commit: "", print: "", since: 0 }).print } }).filter({ t => t.print != "" })
+    let part = View { waiting: view.waiting.clone(), faults: view.faults.filter({ f => f.code != "APP_NOT_HEALTHY" }), changes: view.changes.clone() }
+    let again = look_at_apps(data, pace, targets, [], mut p, mut m, mut part) catch { Unreachable { .. } => return true }
+    save_progress(data, p, mut m) catch { std.sys.IoError { .. } => return true }
+    again || p.trials.len() < targets.len()
+}
+
+/// Follows the repository until the program stops. The first round starts at once.
+fn follow_all(data: str, pace: Pace, mut p: Progress, mut m: Memory, is_connected: bool, access: Option<Access>) needs { Cluster, OwnList, Hub, Log, std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let with_fetch = true
+    while !std.tasks.scope_cancelled() {
+        do_round(data, pace, mut p, mut m, with_fetch, is_connected)
+        with_fetch = !m.is_next_now
+        if m.is_next_now { m.is_next_now = false; continue }
+        let next = std.sys.Clock.now() + pace.interval.to_u64() * 1_000_000_000
+        let look = std.sys.Clock.now() + 2_000_000_000
+        while std.sys.Clock.now() < next && !std.tasks.scope_cancelled() {
+            if Hub.take_wake() is .Some(fetch) { with_fetch = fetch; break }
+            if read_access(data) != access { return }
+            if !p.trials.is_empty() && std.sys.Clock.now() >= look {
+                if look_again(data, pace, mut p, mut m) { with_fetch = false; break }
+                look = std.sys.Clock.now() + 2_000_000_000
+            }
+            std.sys.Clock.sleep(std.time.millis(100))
+        }
+    }
+}
+
+fn read_access(data: str) -> Option<Access> needs { std.sys.Fs } { read_state<Access>("$data/$ACCESS_FILE") ?? .None }
+
+/// Stands for the cluster when none is connected.
+pub layer Cluster.Nowhere: Cluster {
+    fn ask(_q: Question) -> Answer fails { Unreachable } { fail Unreachable { why: "No cluster is connected" } }
+}
+
+/// Runs until the program stops, also when the owner connects another cluster.
+fn run_rounds(data: str, pace: Pace) needs { Hub, Log, std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    let p = try { read_state<Progress>("$data/$PROGRESS_FILE")? ?? Progress {} } catch { Lost { path } => {
+        // Without it, the owner sees everything once more before anything changes.
+        log_event(Event { event: "progress lost", about: path, code: "DATA_DAMAGED" })
+        Progress {}
+    } }
+    let m = Memory {}
+    while !std.tasks.scope_cancelled() {
+        let access = read_access(data)
+        if access is .Some(a) {
+            provide { ClusterRoots(a.ca.clone()), http.DnsLookup, tls.Unaudited, http.Client.Reactor(http.ClientReactorConfig { allow_private_ips: true, max_idle_per_host: 1, max_idle_total: 1 }) } {
+                provide { Cluster.Live(a), OwnList.File(data) } { follow_all(data, pace, mut p, mut m, true, access) }
+            }
+        } else { provide { Cluster.Nowhere, OwnList.File(data) } { follow_all(data, pace, mut p, mut m, false, access) } }
+    }
+}
+
+/// The warning for a secret that everybody who sees the repository can read.
+fn plain_secret(o: Object) -> Option<Fault> {
+    if o.id.group != "" || o.id.kind != "Secret" || o.file.ends_with(".age") || names_in(value_in(o.value, ["data"])).is_empty() && names_in(value_in(o.value, ["stringData"])).is_empty() { return .None }
+    .Some(Fault { code: "SECRET_NOT_ENCRYPTED", cause: "${name_of(o.id)} is in the repository for everyone to read. Git remembers it, so it needs a new value", about: o.file.clone(), next: [Step { action: "secret", needs: "operate" }] })
+}

@@ -1,0 +1,102 @@
+namespace rosarium
+
+/// Says which files in `folder` Rosarium cannot use, for somebody who comes from Flux or Argo CD. It
+/// needs no server and no cluster, and reads with the rights of whoever runs it.
+fn check_files(folder: str) -> str needs { std.sys.Fs } {
+    let faults: Vec<Fault> = []
+    let objects: Vec<Object> = []
+    let outside: Vec<str> = []
+    look_in(folder, "", mut faults, mut objects, mut outside)
+    if !outside.is_empty() { faults.push(unusable(outside[0], "${if outside.len() == 1 { "this file is" } else { "this file and ${outside.len() - 1} more are" }} outside apps/NAME/, so Rosarium leaves them out", "move every app into a folder of its own in apps/")) }
+    for i in 0..objects.len() {
+        for j in 0..i { if objects[i].id == objects[j].id { faults.push(unusable(objects[i].file, "${name_of(objects[i].id)} is also in ${objects[j].file}", "keep it in one file")) } }
+    }
+    std.json.encode(HealthReport { v: 1, ok: true, healthy: faults.is_empty(), faults, repairs: [] })
+}
+
+priv fn unusable(file: str, cause: str, action: str) -> Fault { Fault { code: "FILE_INVALID", cause: cause.clone(), about: visible(file), next: [Step { action: action.clone(), needs: "operate" }] } }
+
+priv fn look_in(root: str, inner: str, mut faults: Vec<Fault>, mut objects: Vec<Object>, mut outside: Vec<str>) needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(if inner == "" { root.clone() } else { "$root/$inner" }) catch { std.sys.IoError { .. } => {
+        faults.push(unusable(if inner == "" { root } else { inner }, "this folder cannot be read", "check its name and its rights"))
+        return
+    } }
+    for e in entries {
+        let path = if inner == "" { e.name.clone() } else { "$inner/${e.name}" }
+        if e.kind is .Dir {
+            if e.name != ".git" { look_in(root, path, mut faults, mut objects, mut outside) }
+            continue
+        }
+        if path.starts_with(APPS) {
+            if !(e.kind is .File) {
+                faults.push(unusable(path, "this is a link, and Rosarium does not follow links", "put the file itself there"))
+                continue
+            }
+            if app_of(path).is_none() && app_of(small_letters(path)).is_some() {
+                faults.push(unusable(path, "the end of the name must be in small letters, such as .yaml", "rename it"))
+                continue
+            }
+        }
+        if app_of(path).is_none() {
+            if !e.name.starts_with(".") && !inner.starts_with(".") && (path.ends_with(".yaml") || path.ends_with(".yml")) { outside.push(path) }
+            continue
+        }
+        // Only the server has the key.
+        if path.ends_with(".age") {
+            let size = (try std.sys.Fs.stat("$root/$path")).ok().map({ move s => s.len }) ?? 0
+            if size > MAX_FILE { faults.push(unusable(path, "the file is larger than 1.5 MB", "make it smaller")) } else if !is_whole_age(std.sys.Fs.read("$root/$path") ?? []) { faults.push(unusable(path, "this is no whole age file, so it was cut off or changed", "put the last good file back from Git, or make it again with rosarium secret")) }
+            continue
+        }
+        look_at_file(root, path, mut faults, mut objects)
+    }
+}
+
+priv fn look_at_file(root: str, path: str, mut faults: Vec<Fault>, mut objects: Vec<Object>) needs { std.sys.Fs } {
+    try {
+        if std.sys.Fs.stat("$root/$path")?.len > MAX_FILE {
+            faults.push(unusable(path, "the file is larger than 1.5 MB", "make it smaller"))
+            return
+        }
+        let text = std.sys.Fs.read_text("$root/$path")?
+        if foreign_file(path, text) is .Some(f) {
+            faults.push(f.clone())
+            return
+        }
+        for o in read_objects([Source { path: path.clone(), text }])? {
+            if plain_secret(o) is .Some(f) { faults.push(f.clone()) }
+            if foreign_kind(o) is .Some(f) { faults.push(f.clone()) } else { objects.push(o.clone()) }
+        }
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => faults.push(unusable(path, "the file cannot be read as text", "check its rights and what is in it"))
+        Invalid { file, line, why } => faults.push(unusable(file, "line $line: $why", "repair the file"))
+    }
+}
+
+/// Whether an encrypted file has its beginning and its end. Only the server can open it. In the binary
+/// form, the beginning ends with `--- `, 43 characters and a line end. At least 32 bytes follow.
+priv fn is_whole_age(data: Vec<u8>) -> bool {
+    let raw = std.text.from_utf8_lossy(data)
+    if raw.starts_with("age-encryption.org/v1\n") {
+        // Everything before this place is plain text, so it is the same place in the bytes.
+        let at = raw.find("\n--- ") catch { NotFound { .. } => return false }
+        return data.len() >= at + 81 && data[at + 48] == 10
+    }
+    let text = raw.trim().clone()
+    text.starts_with(ARMOR_BEGIN) && text.ends_with("-----END AGE ENCRYPTED FILE-----") && text.lines().filter({ l => !l.trim().is_empty() }).len() > 2
+}
+
+/// Files that belong to another tool, before they are read as objects.
+priv fn foreign_file(path: str, text: str) -> Option<Fault> {
+    let parts = path.split("/")
+    let name = parts[parts.len() - 1].clone()
+    if name == "kustomization.yaml" || name == "kustomization.yml" || name == "Kustomization" { return .Some(unusable(path, "Rosarium does not run Kustomize", "write what it makes into the folder: kustomize build FOLDER")) }
+    if name == "Chart.yaml" || text.contains("{{ .") || text.contains("{{- ") || text.contains("{{.") { return .Some(unusable(path, "this looks like a part of a Helm chart, and Rosarium does not run Helm", "write what it makes into the folder: helm template NAME CHART")) }
+    if text.contains("\nsops:\n") { return .Some(unusable(path, "this is encrypted with SOPS, and Rosarium opens only age files", "make the secret again: rosarium secret --app APP --name NAME --namespace NAMESPACE KEY")) }
+    .None
+}
+
+/// Objects that do nothing without the tool that they are for.
+priv fn foreign_kind(o: Object) -> Option<Fault> {
+    let tool: str = if o.id.group.ends_with("toolkit.fluxcd.io") { "Flux" } else if o.id.group == "argoproj.io" && o.id.kind.starts_with("App") { "Argo CD" } else if o.id.group == "helm.cattle.io" { "the Helm of k3s" } else if o.id.group == "bitnami.com" { "Sealed Secrets" } else { return .None }
+    .Some(unusable(o.file, "line ${o.line}: ${name_of(o.id)} works only with $tool, and Rosarium does not replace it", "put the objects that it makes into the folder, and stop $tool first"))
+}

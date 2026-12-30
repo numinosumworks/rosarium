@@ -1,0 +1,31 @@
+name: homelab
+
+on:
+  pull_request:
+    paths: [src/**, tools/homelab-test.py, tools/homelab/**, tools/real_cluster.py, .github/workflows/homelab.yml, package.lock]
+
+permissions:
+  contents: read
+
+jobs:
+  homelab:
+    name: homelab (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/blood
+      - uses: ./.github/actions/k3s
+      - run: blood build rosarium.main -o target/rosarium
+      - name: Ten homelab apps, and then fifty small ones
+        run: sudo python3 tools/homelab-test.py target/rosarium

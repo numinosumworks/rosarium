@@ -1,0 +1,111 @@
+namespace proof
+
+/// Something did not work. `why` holds no secret.
+pub struct Broken { why: str }
+
+priv layer Roots(ca: str): std.sys.TlsRoots {
+    fn system_roots() -> std.sys.RootSource fails { std.sys.IoError } {
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_str(ca)
+        .Pem { bytes }
+    }
+}
+
+/// Runs `proof apply SERVER CA_FILE TOKEN_FILE REPOSITORY FOLDER KEY_FILE`, or `proof open KEY_FILE FILE` to test `age`.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let args = std.os.args()
+    try {
+        if args.len() == 3 && args[0] == "open" {
+            let plain = try { age_open(std.sys.Fs.read(args[2])?, read_key(args[1])?)? } catch { AgeError.Header => fail Broken { why: "Header" }, AgeError.NoMatch => fail Broken { why: "NoMatch" }, AgeError.Mac => fail Broken { why: "Mac" }, AgeError.Payload => fail Broken { why: "Payload" }, AgeError.Armor => fail Broken { why: "Armor" }, _ => ? }
+            std.sys.Stdio.write_out("${std.enc.hex_str(std.crypto.sha256(plain))}\n")?
+            return 0
+        }
+        if args.len() != 7 || args[0] != "apply" { return 2 }
+        let ca = std.sys.Fs.read_text(args[2])?
+        let token = std.sys.Fs.read_text(args[3])?.trim().clone()
+        let key = read_key(args[6])?
+        provide { std.tasks.PoolTasks } { provide { Roots(ca), http.DnsLookup, tls.Unaudited, http.Client.Reactor(http.ClientReactorConfig { allow_private_ips: true, max_idle_per_host: 1, max_idle_total: 1 }) } { run(args[1], token, args[4], args[5], key)? } }
+        0
+    } catch {
+        Broken { why } => { std.sys.Stdio.eprintln("failed: $why"); 1 }
+        std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("failed: $path"); 1 }
+        std.Malformed { .. } => { std.sys.Stdio.eprintln("failed: not text"); 1 }
+    }
+}
+
+priv fn read_key(path: str) -> [u8; 32] needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, Broken } {
+    for line in std.sys.Fs.read_text(path)?.lines() { if line.starts_with("AGE-SECRET-KEY-1") { return age_key(line.trim(), "age-secret-key-") catch { _ => fail Broken { why: "the key" } } } }
+    fail Broken { why: "no key" }
+}
+
+priv fn git(folder: str, args: Vec<str>) -> Vec<u8> needs { std.sys.Process } fails { Broken } {
+    let cmd = std.sys.command("git")
+    for a in ["-C", folder.clone(), "-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never", "-c", "protocol.file.allow=always"] { std.sys.arg(mut cmd, a) }
+    for a in args { std.sys.arg(mut cmd, a) }
+    cmd.env = .Some(["PATH=/usr/bin:/bin:/usr/local/bin", "HOME=/nonexistent", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0"])
+    cmd.timeout_ns = 60_000_000_000
+    let done = std.sys.run_bytes(cmd, 16_777_216) catch { std.sys.IoError { path, .. } => fail Broken { why: "git cannot start: $path" } }
+    if !(done.status is .Code(0)) || done.truncated { fail Broken { why: "git ${args[0]}: ${std.text.from_utf8_lossy(done.stderr)}" } }
+    done.stdout
+}
+
+priv struct Thing { path: str, body: Vec<u8> }
+
+priv fn place_order(t: Thing) -> u64 { if t.path.starts_with("/api/v1/namespaces/") && !t.path["/api/v1/namespaces/".len()..].contains("/") { 0 } else { 1 } }
+
+priv fn field(text: str, name: str) -> str {
+    for line in text.lines() { if line.trim().starts_with("$name: ") { return line.trim()[name.len() + 2..].clone() } }
+    ""
+}
+
+priv fn place_of(text: str) -> str fails { Broken } {
+    let space = field(text, "namespace")
+    let (base, plural): (str, str) = match field(text, "kind") {
+        "Namespace" => ("/api/v1", "namespaces"),
+        "ConfigMap" => ("/api/v1", "configmaps"),
+        "Secret" => ("/api/v1", "secrets"),
+        "Service" => ("/api/v1", "services"),
+        "Deployment" => ("/apis/apps/v1", "deployments"),
+        _ => fail Broken { why: "an unknown kind" },
+    }
+    if space == "" { "$base/$plural/${field(text, "name")}" } else { "$base/namespaces/$space/$plural/${field(text, "name")}" }
+}
+
+priv fn run(server: str, token: str, repository: str, folder: str, key: [u8; 32]) needs { http.Client, std.sys.Process, std.sys.Stdio } fails { Broken, std.sys.IoError } {
+    let _ = git(folder, ["init", "--bare", "--quiet", "."])?
+    let _ = git(folder, ["fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--depth=1", "--end-of-options", repository.clone(), "+refs/heads/main:refs/rosarium/head"])?
+    let names = std.text.from_utf8_lossy(git(folder, ["ls-tree", "-r", "--name-only", "refs/rosarium/head"])?)
+    let things: Vec<Thing> = []
+    for name in names.lines() {
+        let body = git(folder, ["cat-file", "blob", "refs/rosarium/head:$name"])?
+        if name.ends_with(".age") {
+            let opened = age_open(body, key) catch { _ => fail Broken { why: "the secret cannot be opened" } }
+            body = opened.view_of().to_vec()
+            std.sys.Stdio.write_out("opened $name ${std.enc.hex_str(std.crypto.sha256(body))}\n")?
+        }
+        things.push(Thing { path: place_of(std.text.from_utf8_lossy(body))?, body })
+    }
+    // Namespaces first, because the others are inside them.
+    things.sort_by { a, b => place_order(a).cmp(place_order(b)) }
+    std.sys.Stdio.write_out("read ${things.len()}\n")?
+    for t in things {
+        // The preview of something in a namespace that is not there yet cannot work.
+        let (status, _) = send(server, token, t, "&dryRun=All")?
+        std.sys.Stdio.write_out("preview $status ${t.path}\n")?
+    }
+    for turn in ["first", "second"] {
+        for t in things {
+            let (status, version) = send(server, token, t, "")?
+            std.sys.Stdio.write_out("$turn $status ${t.path} $version\n")?
+        }
+    }
+}
+
+priv fn send(server: str, token: str, t: Thing, more: str) -> (u16, str) needs { http.Client } fails { Broken } {
+    try {
+        let request = http.ClientRequest.patch("$server${t.path}?fieldManager=rosarium$more").with_header("Content-Type", "application/apply-patch+yaml")?.with_bytes_body(t.body.clone()).with_bearer(token)?.with_timeout(http.ClientTimeout { connect_ms: 3000, headers_ms: 10_000, total_ms: 15_000, idle_ms: 5000 })
+        let answer = http.Client.execute(request)?
+        let version = try { std.json.Cursor.new(answer.bytes()).field("metadata")?.str_or("resourceVersion", "")? } catch { std.json.Bad { .. } => "" }
+        (answer.status, version)
+    } catch { http.ClientError.Request { .. } => fail Broken { why: "no answer from the cluster" }, _ => fail Broken { why: "an answer that cannot be read" } }
+}

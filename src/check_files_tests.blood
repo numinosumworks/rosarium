@@ -1,0 +1,52 @@
+namespace rosarium
+
+fn checked(files: Vec<(str, str)>) -> HealthReport needs { std.sys.Fs } {
+    for (path, text) in files {
+        std.sys.Fs.make_dir_all(std.path.parent("/repo/$path") ?? "/repo") ?? ()
+        std.sys.write_text("/repo/$path", text) ?? ()
+    }
+    std.json.decode<HealthReport>(check_files("/repo")) ?? HealthReport { v: 0, ok: false, healthy: false, faults: [], repairs: [] }
+}
+
+const PLAIN: str = "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: a, namespace: web}\n"
+
+test "plain files in the folders of apps can stay as they are" {
+    provide { std.sys.MemFs } {
+        let seen = checked([("apps/site/all.yaml", PLAIN), ("apps/site/login.age", "-----BEGIN AGE ENCRYPTED FILE-----\nYWdl\n-----END AGE ENCRYPTED FILE-----\n"), ("README.md", "text"), (".github/workflows/a.yml", "on: push")])
+        assert seen.healthy && seen.faults.is_empty()
+    }
+}
+
+test "what belongs to another tool is named with its file" {
+    for (path, text, word) in [
+        ("apps/site/kustomization.yaml", "resources: [a.yaml]\n", "Kustomize"),
+        ("apps/site/chart.yaml", "a: {{ .Values.a }}\n", "Helm"),
+        ("apps/site/x.yaml", "apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata: {name: a, namespace: b}\n", "Flux"),
+        ("apps/site/x.yaml", "apiVersion: argoproj.io/v1alpha1\nkind: Application\nmetadata: {name: a, namespace: b}\n", "Argo CD"),
+        ("apps/site/x.yaml", "apiVersion: v1\nkind: Secret\nsops:\n  age: []\n", "SOPS"),
+        ("apps/site/x.yaml", "a: [", "line"),
+        ("flux/x.yaml", PLAIN, "outside apps/NAME/"),
+    ] {
+        provide { std.sys.MemFs } {
+            let seen = checked([(path.clone(), text.clone())])
+            assert !seen.healthy && seen.faults.len() == 1 && seen.faults[0].about == path && seen.faults[0].cause.contains(word)
+        }
+    }
+}
+
+test "an object that is there twice, and a folder that is not there, are faults" {
+    provide { std.sys.MemFs } {
+        assert !checked([]).healthy
+        let seen = checked([("apps/one/a.yaml", PLAIN), ("apps/two/a.yaml", PLAIN)])
+        assert seen.faults.len() == 1 && seen.faults[0].cause.contains("also in")
+    }
+}
+
+test "a plain secret and an age file that was cut off are named before the commit" {
+    provide { std.sys.MemFs } {
+        let seen = checked([("apps/a/plain.yaml", "apiVersion: v1\nkind: Secret\nmetadata: {name: a, namespace: web}\nstringData: {password: example}\n"), ("apps/b/cut.age", "-----BEGIN AGE ENCRYPTED FILE-----\nYWdl\n")])
+        assert !seen.healthy && seen.faults.len() == 2
+        assert seen.faults.filter({ f => f.code == "SECRET_NOT_ENCRYPTED" && f.about == "apps/a/plain.yaml" }).len() == 1
+        assert seen.faults.filter({ f => f.code == "FILE_INVALID" && f.about == "apps/b/cut.age" }).len() == 1
+    }
+}

@@ -1,0 +1,6 @@
+namespace rosarium.follow
+
+/// Rosarium that also writes what it knows to `view.json`, for the tests in `tools/`. It is not in the product.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random } {
+    provide { std.tasks.PoolTasks } { rosarium.run_follow(std.os.args()) }
+}

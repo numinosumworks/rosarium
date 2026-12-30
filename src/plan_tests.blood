@@ -1,0 +1,60 @@
+namespace rosarium
+
+priv fn json(text: str) -> std.json.Value fails { std.json.Bad } { std.json.Value.parse(text)? }
+
+priv fn seen(uid: str, created: str, manager: str) -> std.json.Value fails { std.json.Bad } {
+    json("{\"metadata\":{\"uid\":\"$uid\",\"creationTimestamp\":\"$created\",\"labels\":{\"$APP_LABEL\":\"x\"},\"managedFields\":[{\"manager\":\"$manager\",\"operation\":\"Apply\",\"fieldsV1\":{}}]}}")?
+}
+
+const A: Id = Id { group: "", kind: "ConfigMap", space: "web", name: "a" }
+
+test "only the number in the list and the cluster together make an object Rosarium's own" {
+    let owned = Owned { id: A.clone(), version: "v1", app: "x", uid: "1" }
+    assert is_own(owned, seen("1", "2026-12-29T10:00:00Z", MANAGER)?)
+    assert !is_own(owned, seen("2", "2026-12-29T10:00:00Z", MANAGER)?)
+    assert !is_own(owned, seen("1", "2026-12-29T10:00:00Z", "kubectl")?)
+}
+
+test "after a crash, only an object that was made under the name in the list is Rosarium's own" {
+    let owned = Owned { id: A.clone(), version: "v1", app: "x", since: 1_798_538_400 }
+    // The clock of the cluster does not count.
+    assert is_own(owned, seen("1", "2020-01-01T00:00:00Z", "rosarium-make-1798538400")?)
+    for other in ["rosarium-make-1798538401", "rosarium-make-", MANAGER, "kubectl"] { assert !is_own(owned, seen("1", "2026-12-29T10:00:00Z", other)?) }
+    let known = Owned { id: A.clone(), version: "v1", app: "x", uid: "1", since: 1_798_538_400 }
+    assert is_own(known, seen("1", "", "rosarium-make-1798538400")?)
+    assert !is_own(known, seen("2", "", "rosarium-make-1798538400")?)
+}
+
+test "stringData becomes data, so an old value does not stay" {
+    let o = Object { id: Id { group: "", kind: "Secret", space: "web", name: "s" }, version: "v1", app: "x", file: "f", line: 1, value: json("{\"data\":{\"a\":\"b2xk\",\"b\":\"Yg==\"},\"stringData\":{\"a\":\"new\"}}")?, is_secret: true }
+    assert value_in(json(body_of(o, "s", "web", ""))?, ["data"]).encode() == r#"{"a":"bmV3","b":"Yg=="}"#
+    assert value_in(json(body_of(o, "s", "web", ""))?, ["stringData"]).is_null()
+    o.value = json("{\"stringData\":{\"a\":1}}")?
+    assert value_in(json(body_of(o, "s", "web", ""))?, ["data"]).is_null()
+}
+
+test "a hidden difference has no value and no name of one" {
+    let all: Vec<RawDifference> = [RawDifference { at: "data.password", before: text_value("hunter2"), after: text_value("x") }, RawDifference { at: "data.other", before: text_value("nothing"), after: text_value("y") }, RawDifference { at: "metadata.labels.a", before: text_value("1"), after: text_value("2") }]
+    assert hide(all).map({ d => "${d.at} ${d.before} ${d.after}" }) == ["data hidden hidden", "metadata hidden hidden"]
+}
+
+test "the list of own objects survives, and a damaged one is a fault" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/data")?
+        assert read_own("/data")? == []
+        let own: Vec<Owned> = [Owned { id: A.clone(), version: "v1", app: "x", uid: "1" }]
+        provide { OwnList.File("/data") } { OwnList.save(own)? }
+        assert read_own("/data")? == own
+        for text in ["", "{", "{\"v\":2,\"objects\":[]}", "{\"v\":1,\"objects\":[],\"more\":1}"] {
+            std.sys.write_text("/data/$OWN_FILE", text)?
+            assert (try read_own("/data")).is_err()
+        }
+    }
+}
+
+test "a refusal for a secret repeats nothing of it" {
+    let body = json(r#"{"message":"data.password: Invalid value: \"hunter2\"","details":{"causes":[{"field":"data[hunter2]","message":"hunter2"},{"field":"spec.x"}]}}"#)?
+    assert refusal_of(422, body, true) == "the cluster refuses these fields: data, spec.x"
+    assert refusal_of(422, body, false).contains("hunter2")
+    assert !refusal_of(500, json(r#"{"message":"expected string, got hunter2"}"#)?, true).contains("hunter2")
+}

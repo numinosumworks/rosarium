@@ -1,0 +1,112 @@
+namespace rosarium
+
+/// What names an object in the cluster. A namespace is empty for what is in none.
+@derive(std.Eq, std.Hash, std.Json, std.Ord, std.Show)
+pub struct Id { group: str, kind: str, space: str, name: str }
+
+/// One file of the repository. A secret one was opened in memory, and nothing of it may be shown.
+pub struct Source { path: str, text: str, is_secret: bool = false }
+
+/// One object as the repository wants it.
+pub struct Object { id: Id, version: str, app: str, file: str, line: u64, value: std.json.Value, is_secret: bool }
+
+/// A file that cannot be used, so the whole commit is not used.
+@derive(std.Eq, std.Json, std.Show)
+pub struct Invalid { file: str, line: u64, why: str }
+
+/// The folder that holds one folder for each app.
+const APPS: str = "apps/"
+
+/// Fields that only the cluster may set. With `ownerReferences`, the cluster would delete the
+/// object together with another one, without asking anybody.
+const CLUSTER_FIELDS: [str; 9] = ["ownerReferences", "uid", "resourceVersion", "managedFields", "generateName", "deletionTimestamp", "deletionGracePeriodSeconds", "generation", "selfLink"]
+
+/// The app of a file, or nothing when Rosarium does not use the file.
+fn app_of(path: str) -> Option<str> {
+    if !path.starts_with(APPS) { return .None }
+    let parts = path.split("/")
+    if parts.len() < 3 { return .None }
+    // Every encrypted file counts. One that is left out without a word would be a secret that is missing.
+    if ![".yaml", ".yml", ".json", ".age"].any({ end => path.ends_with(end) }) { return .None }
+    .Some(parts[1].clone())
+}
+
+/// Whether `text` can be a part of an address in the cluster, and means only itself there.
+fn is_plain_name(text: str) -> bool {
+    if text == "" || text.len() > 253 || text == "." || text == ".." { return false }
+    for c in std.bytes.of_str(text) { if !is_name_byte(c) && c != ':' && c != '_' { return false } }
+    true
+}
+
+priv fn is_name_byte(c: u8) -> bool { c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '.' }
+
+/// Whether `text` is a name for an app or a namespace: small letters, digits and dashes.
+fn is_label(text: str) -> bool {
+    if text == "" || text.len() > 63 || text.starts_with("-") || text.ends_with("-") { return false }
+    for c in std.bytes.of_str(text) { if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') { return false } }
+    true
+}
+
+/// Reads every object of the files. One that cannot be used stops all of them.
+fn read_objects(files: Vec<Source>) -> Vec<Object> fails { Invalid } {
+    let objects: Vec<Object> = []
+    for f in files {
+        let .Some(app) = app_of(f.path) else { continue }
+        let file = visible(f.path)
+        if !is_label(app) { fail Invalid { file, line: 1, why: "the folder of an app can only have small letters, digits and dashes in its name" } }
+        let parts = read_yaml(f.text) catch { Damaged { line, why } => fail Invalid { file, line, why } }
+        for p in parts { add_object(mut objects, p.value, f, app, p.line, 0)? }
+    }
+    objects
+}
+
+priv fn add_object(mut objects: Vec<Object>, value: std.json.Value, f: Source, app: str, line: u64, depth: u64) fails { Invalid } {
+    let file = visible(f.path)
+    if !value.is_object() { fail Invalid { file, line, why: "this is not an object of Kubernetes" } }
+    let kind = text_in(value, ["kind"])
+    if kind.ends_with("List") && value_in(value, ["items"]).is_array() {
+        if depth > 4 { fail Invalid { file, line, why: "a list holds too many other lists" } }
+        for one in list_in(value, ["items"]) { add_object(mut objects, one, f, app, line, depth + 1)? }
+        return
+    }
+    let full = text_in(value, ["apiVersion"])
+    let parts = full.split("/")
+    let (group, version): (str, str) = if parts.len() == 2 { (parts[0].clone(), parts[1].clone()) } else { ("", full.clone()) }
+    if parts.len() > 2 || !is_plain_name(version) || group != "" && !is_plain_name(group) || full.starts_with("/") { fail Invalid { file, line, why: "apiVersion is missing or not valid" } }
+    if !is_plain_name(kind) { fail Invalid { file, line, why: "kind is missing or not valid" } }
+    let meta = value_in(value, ["metadata"])
+    let name = text_in(meta, ["name"])
+    for field in CLUSTER_FIELDS { if !value_in(meta, [field.clone()]).is_null() { fail Invalid { file, line, why: "metadata.$field cannot be in a file, because only the cluster sets it" } } }
+    if !is_plain_name(name) { fail Invalid { file, line, why: "metadata.name is missing or not valid" } }
+    let space = text_in(meta, ["namespace"])
+    let given = value_in(meta, ["namespace"])
+    let labels = value_in(meta, ["labels"])
+    if !labels.is_null() && !labels.is_object() { fail Invalid { file, line, why: "metadata.labels is not valid" } }
+    if !given.is_null() && !is_label(space) { fail Invalid { file, line, why: "metadata.namespace is not valid" } }
+    // These two are in files that were copied out of a cluster, and mean nothing.
+    let clean = with_member(with_member(value, "status", .None), "metadata", .Some(with_member(meta, "creationTimestamp", .None)))
+    let is_secret = f.is_secret || full == "v1" && kind == "Secret"
+    objects.push(Object { id: Id { group, kind, space, name }, version, app: app.clone(), file, line, value: clean, is_secret })
+}
+
+/// How an object is written for people, such as `Deployment web/photos`.
+fn name_of(id: Id) -> str { if id.space == "" { "${id.kind} ${id.name}" } else { "${id.kind} ${id.space}/${id.name}" } }
+
+/// What must be there before something else can use it comes first.
+fn rank_of(id: Id) -> u64 {
+    match (id.group, id.kind) {
+        ("", "Namespace") => 0,
+        ("apiextensions.k8s.io", "CustomResourceDefinition") => 1,
+        ("scheduling.k8s.io", "PriorityClass") | ("storage.k8s.io", "StorageClass") => 2,
+        ("", "ServiceAccount") | ("rbac.authorization.k8s.io", _) => 3,
+        ("", "ConfigMap") | ("", "Secret") | ("", "LimitRange") | ("", "ResourceQuota") | ("networking.k8s.io", "NetworkPolicy") => 4,
+        ("", "PersistentVolume") => 5,
+        ("", "PersistentVolumeClaim") => 6,
+        ("", "Service") => 7,
+        ("apps", _) => 8,
+        ("batch", _) | ("", "Pod") => 9,
+        // They would refuse everything that comes before the program behind them runs.
+        ("admissionregistration.k8s.io", _) | ("apiregistration.k8s.io", _) => 11,
+        _ => 10,
+    }
+}

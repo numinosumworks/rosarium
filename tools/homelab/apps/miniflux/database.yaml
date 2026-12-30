@@ -1,0 +1,56 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: database
+  namespace: miniflux
+spec:
+  clusterIP: None
+  selector:
+    app: database
+  ports:
+    - port: 5432
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: database
+  namespace: miniflux
+spec:
+  serviceName: database
+  replicas: 1
+  selector:
+    matchLabels:
+      app: database
+  template:
+    metadata:
+      labels:
+        app: database
+    spec:
+      containers:
+        - name: postgres
+          image: public.ecr.aws/docker/library/postgres:17.5-alpine
+          env:
+            - name: POSTGRES_USER
+              value: miniflux
+            - name: PGDATA
+              value: /data/files
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: database
+                  key: password
+          readinessProbe:
+            exec:
+              command: [pg_isready, -U, miniflux]
+            periodSeconds: 5
+          volumeMounts:
+            - name: files
+              mountPath: /data
+  volumeClaimTemplates:
+    - metadata:
+        name: files
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests:
+            storage: 1Gi

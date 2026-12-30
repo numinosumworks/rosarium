@@ -1,0 +1,41 @@
+name: nekyia
+
+on:
+  pull_request:
+    paths: [src/**, tools/nekyia-test.py, .github/workflows/nekyia.yml, .github/actions/**, package.lock]
+
+permissions:
+  contents: read
+
+jobs:
+  nekyia:
+    name: nekyia (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: numinosumworks/nekyia
+          ref: 19477c4cef90d51299fdcbcac3d5aa71d43efcb6
+          path: target/nekyia-source
+          persist-credentials: false
+      - uses: ./.github/actions/blood
+      - run: blood build rosarium.main -o target/rosarium
+      - run: blood build nekyia.main -o ../nekyia
+        working-directory: target/nekyia-source
+      - uses: ./.github/actions/k3s
+        with:
+          disable: metrics-server
+      - name: Rosarium applies a route, and Nekyia serves it
+        run: sudo python3 tools/nekyia-test.py target/rosarium target/nekyia

@@ -1,0 +1,247 @@
+namespace rosarium
+
+// What the tools change. Each of these only works out a change. `change_locked` does it.
+
+priv fn wishes_of(data: str) -> Wishes needs { std.sys.Fs } fails { Refused } { read_state<Wishes>("$data/$WISHES_FILE") catch { Lost { path } => fail Refused { code: "DATA_DAMAGED", cause: "$path cannot be read, so nothing was changed", next: [Step { action: "doctor --repair", needs: "operate" }] } } ?? Wishes {} }
+
+priv fn wish(data: str, w: Wishes) -> FileWrite { FileWrite { path: "$data/$WISHES_FILE", text: .Some(std.json.encode(w)) } }
+
+/// What is different between two commits, for each app.
+priv fn app_changes(data: str, from: str, to: str) -> Vec<str> needs { std.sys.Process } {
+    let files = try { (list_files(data, from)?, list_files(data, to)?) } catch { GitFailed { .. } | Invalid { .. } => return ["The files of one of the commits cannot be read"] }
+    let (before, after) = files
+    let lines: Vec<str> = []
+    for app in apps_in(after) {
+        let old = app_print(before, app)
+        if old == "" { lines.push("The app $app is made again") } else if old != app_print(after, app) { lines.push("The app $app gets its files from commit ${to[..12]}") }
+    }
+    for app in apps_in(before) { if app_print(after, app) == "" { lines.push("The app $app is deleted, because it was not there yet") } }
+    if lines.is_empty() { lines.push("No app has other files there") }
+    lines
+}
+
+fn plan_hold(data: str, wanted: str) -> Plan needs { Hub, std.sys.Process, std.sys.Fs } fails { Refused } {
+    let w = wishes_of(data)?
+    let p = Hub.view().progress
+    let earlier = p.worked.filter({ x => x.commit != p.running })
+    let to: str = if wanted != "" { full_commit(data, wanted) } else if earlier.is_empty() { "" } else { earlier[earlier.len() - 1].commit.clone() }
+    if to == "" || !p.worked.any({ x => x.commit == to }) {
+        let known = p.worked.map({ x => x.commit[..12].clone() })
+        fail Refused { code: "NOT_FOUND", cause: if known.is_empty() { "There is no commit yet with which every app worked" } else { "This is no earlier commit with which every app worked. These are, the newest last: ${std.text.join(known, ", ")}" }, next: [read_step("status")] }
+    }
+    let lines: Vec<str> = []
+    if w.held != to {
+        lines.push("Goes to commit $to, ${quoted(subject_of(data, to))}, and stays there until continue")
+        for l in app_changes(data, p.running, to) { lines.push(l.clone()) }
+        lines.push("What would lose stored data still waits for the owner")
+    }
+    w.held = to.clone()
+    let revert = if p.head == to { "" } else { revert_command(data, to, p.head) }
+    Plan { effects: Effects { action: "hold", target: to, lines }, writes: [wish(data, w)], next: if revert == "" { [] } else { [Step { action: "Only a new commit makes this permanent. In a pull request: $revert", needs: "operate" }] } }
+}
+
+fn plan_continue(data: str) -> Plan needs { Hub, std.sys.Process, std.sys.Fs } fails { Refused } {
+    let w = wishes_of(data)?
+    let view = Hub.view()
+    let p = view.progress.clone()
+    let lines: Vec<str> = []
+    if w.held != "" {
+        lines.push("Follows the branch again, from commit ${p.head}")
+        for l in app_changes(data, w.held, p.head) { lines.push(l.clone()) }
+    }
+    for f in p.fallen { lines.push("Tries the app ${f.app} again with its files from commit ${f.commit}") }
+    if view.faults.any({ f => f.code == "REPAIR_STOPPED" }) { lines.push("Puts back again what something else keeps changing") }
+    w.held = ""
+    w.tries += 1
+    Plan { effects: Effects { action: "continue", target: p.head.clone(), lines }, writes: [wish(data, w)] }
+}
+
+/// What can be repaired without losing anything. Files that are damaged are kept under another name.
+fn plan_repair(data: str) -> Plan needs { std.sys.Fs, std.sys.Clock } {
+    let lines: Vec<str> = []
+    let writes: Vec<FileWrite> = []
+    let day = std.time.format_rfc3339(std.sys.Clock.wall())[..10].clone()
+    let damaged: Vec<(str, str)> = []
+    if (try read_own(data)).is_err() { damaged.push((OWN_FILE, "Every object then waits once for the owner, as if something else had made it")) }
+    if (try read_state<Wishes>("$data/$WISHES_FILE")).is_err() { damaged.push((WISHES_FILE, "What the owner confirmed is asked again, and hold ends")) }
+    if (try read_state<Followed>("$data/$SOURCE_FILE")).is_err() { damaged.push((SOURCE_FILE, "The owner then names the repository again")) }
+    if (try read_state<Access>("$data/$ACCESS_FILE")).is_err() { damaged.push((ACCESS_FILE, "The owner then connects the cluster again")) }
+    for (file, why) in damaged {
+        lines.push("Puts the damaged file $file aside. $why")
+        writes.push(FileWrite { path: "$data/$file.damaged-$day", text: .Some(std.text.from_utf8_lossy(std.sys.Fs.read("$data/$file") ?? [])) })
+        writes.push(FileWrite { path: "$data/$file", text: .None })
+    }
+    Plan { effects: Effects { action: "doctor --repair", target: "data", lines }, writes }
+}
+
+fn plan_confirm(data: str, number: u64) -> Plan needs { Hub, std.sys.Fs } fails { Refused } {
+    let w = wishes_of(data)?
+    for x in Hub.view().waiting {
+        if x.number != number { continue }
+        let lines = x.does.clone()
+        for l in x.loses { lines.push("LOST FOR GOOD: $l") }
+        w.turns += 1
+        // The history has no changes of its own. They are looked at after it is accepted.
+        if x.prints.is_empty() { w.accepted = x.commit.clone(); w.accepted_turn = w.turns } else {
+            w.approvals = w.approvals.filter({ a => a.commit == x.commit && a.hash != x.hash })
+            w.approvals.push(Approval { commit: x.commit.clone(), hash: x.hash.clone(), prints: x.prints.clone(), turn: w.turns })
+        }
+        return Plan { effects: Effects { action: CONFIRM_WAITING, target: "number $number, ${x.hash[..16]}", lines }, writes: [wish(data, w)] }
+    }
+    fail Refused { code: "NOT_FOUND", cause: "Nothing waits under the number $number. When the commit or the cluster changes, a change gets a new number", next: [read_step("status")] }
+}
+
+/// The name of a server and its public key, as `known_hosts` has them.
+struct HostKey { line: str, print: str }
+
+/// How `ssh` shows a public key to people.
+fn key_print(key: str) -> Option<str> {
+    let bytes = std.enc.base64_decode_vec(std.bytes.of_str(key), .Standard) catch { std.Malformed { .. } => return .None }
+    .Some("SHA256:${std.enc.base64_str(std.crypto.sha256(bytes), .StandardNoPad)}")
+}
+
+/// Asks a server for its key. Nobody can say yet whether it is the right server. The owner does.
+priv fn host_key(host: str) -> HostKey needs { std.sys.Process } fails { Refused } {
+    let cmd = std.sys.command("ssh-keyscan")
+    let is_long = host.starts_with("[")
+    let name = if is_long { until(host[1..].clone(), "]") } else { host.clone() }
+    for a in ["-T", "10", "-t", "ed25519,ecdsa,rsa"] { std.sys.arg(mut cmd, a) }
+    if is_long { for a in ["-p", host[name.len() + 3..].clone()] { std.sys.arg(mut cmd, a) } }
+    for a in ["--", name.clone()] { std.sys.arg(mut cmd, a) }
+    cmd.env = .Some(["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/nonexistent", "LC_ALL=C"])
+    cmd.timeout_ns = 30_000_000_000
+    let silent = Refused { code: "GIT_UNREACHABLE", cause: "The server ${quoted(name)} does not give its key", next: [owner_step("check the address and the connection")] }
+    let done = std.sys.run_bytes(cmd, 100_000) catch { std.sys.IoError { .. } => fail silent }
+    let text = std.text.from_utf8_lossy(done.stdout)
+    for kind in ["ssh-ed25519", "ecdsa-sha2-nistp256", "ssh-rsa"] {
+        for line in text.lines() {
+            let words = line.split(" ")
+            if words.len() != 3 || words[1] != kind { continue }
+            let .Some(print) = key_print(words[2]) else { continue }
+            return HostKey { line: "$host $kind ${words[2]}\n", print }
+        }
+    }
+    fail silent
+}
+
+/// Rosarium's own key for the repository, which is made the first time. Returns the public half.
+priv fn own_repository_key(data: str) -> str needs { std.sys.Process, std.sys.Fs } fails { Refused } {
+    let failed = Refused { code: "DATA_UNREADABLE", cause: "The key for the repository cannot be made or read", next: [owner_step("check that ssh-keygen is installed, and the folder $data")] }
+    try {
+        if !std.sys.Fs.exists("$data/$KEY_FILE")? {
+            let cmd = std.sys.command("ssh-keygen")
+            for a in ["-q", "-t", "ed25519", "-N", "", "-C", "rosarium", "-f", "$data/$KEY_FILE"] { std.sys.arg(mut cmd, a) }
+            cmd.env = .Some(["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/nonexistent", "LC_ALL=C"])
+            cmd.timeout_ns = 30_000_000_000
+            let _ = std.sys.Process.run(cmd)?
+        }
+        std.sys.Fs.read_text("$data/$KEY_FILE.pub")?.trim().clone()
+    } catch { std.sys.IoError { .. } | std.sys.Nonzero { .. } | std.Malformed { .. } => fail failed }
+}
+
+fn plan_follow(place: Place, to: Followed) -> Plan needs { std.sys.Process, std.sys.Fs } fails { Refused } {
+    let data = place.data.clone()
+    let .Some(way) = way_of(to.repository, place.is_test) else { fail Refused { code: "WRONG_USE", cause: "The address must be like git@github.com:NAME/REPOSITORY.git or https://SERVER/REPOSITORY.git, without a password", next: [owner_step("sudo rosarium follow REPOSITORY BRANCH")] } }
+    if !is_branch(to.branch) { fail Refused { code: "WRONG_USE", cause: "This cannot be the name of a branch", next: [owner_step("sudo rosarium follow REPOSITORY BRANCH")] } }
+    let lines: Vec<str> = ["Follows the branch ${to.branch} of ${to.repository}", "Applies nothing until you confirm the first look, which status then shows"]
+    let writes: Vec<FileWrite> = []
+    let next: Vec<Step> = []
+    if way == .Ssh {
+        let seen = host_key(ssh_host(to.repository))?
+        let known = std.sys.Fs.read_text("$data/$HOSTS_FILE") ?? ""
+        if known != "" && known != seen.line && until(known, " ") == ssh_host(to.repository) { lines.push("WARNING: this server had another key before. That can be an attack") }
+        lines.push("Trusts the server ${ssh_host(to.repository)} with the key ${seen.print}. Compare it with the one that the server's owner publishes")
+        writes.push(FileWrite { path: "$data/$HOSTS_FILE", text: .Some(seen.line.clone()) })
+        next.push(owner_step("add this key to the repository, with the right to read only: ${own_repository_key(data)?}"))
+    }
+    writes.push(FileWrite { path: "$data/$WISHES_FILE", text: .None })
+    // Not a time or a random value: the preview and the confirmation must write the same.
+    let before = (read_state<Progress>("$data/$PROGRESS_FILE") catch { Lost { .. } => .None }) ?? Progress {}
+    writes.push(FileWrite { path: "$data/$SOURCE_FILE", text: .Some(std.json.encode(Followed { repository: to.repository.clone(), branch: to.branch.clone(), after: sha256_hex(std.bytes.of_str(before.source))[..16].clone() })) })
+    next.push(read_step("status"))
+    Plan { effects: Effects { action: FOLLOW, target: to.repository.clone(), lines }, writes, next }
+}
+
+fn is_usable(a: Access) -> bool {
+    a.server.starts_with("https://") && a.server.len() < 300 && a.server == visible(a.server) && !a.server.contains(" ") && !a.server.contains("@")
+        && a.ca.contains("-----BEGIN CERTIFICATE-----") && a.token != "" && a.token == visible(a.token) && !a.token.contains(" ")
+}
+
+fn plan_connect(data: str, access: Access) -> Plan needs { std.sys.Fs } {
+    let before = read_access(data)
+    let lines: Vec<str> = if before == .Some(access.clone()) { [] } else { ["Connects Rosarium with the cluster at ${access.server}", "Applies nothing there until you confirm the first look, which status then shows", "Ends hold, and forgets what was confirmed before"] }
+    Plan { effects: Effects { action: CONNECT, target: access.server.clone(), lines }, writes: [FileWrite { path: "$data/$WISHES_FILE", text: .None }, FileWrite { path: "$data/$ACCESS_FILE", text: .Some(std.json.encode(access)) }], next: [read_step("status")] }
+}
+
+fn bad_key(code: str, why: str) -> Refused { Refused { code: code.clone(), cause: why.clone(), next: [owner_step("sudo rosarium recovery-key --restore")] } }
+
+fn plan_recovery(data: str, a: RecoveryArgs) -> Plan needs { std.sys.Fs, std.sys.Random } fails { Refused } {
+    let next: Vec<Step> = [read_step("doctor")]
+    if a.restore != "" {
+        let writes = restore_recovery(data, a.restore) catch {
+            Closed { code, why } => fail bad_key(code, why)
+            std.os.Errno { .. } => fail not_safe()
+        }
+        return Plan { effects: Effects { action: RECOVERY, target: "secrets", lines: ["This server can open every secret that was encrypted for this recovery key", "New secrets are encrypted for this server and for the same recovery key"] }, writes, next }
+    }
+    if (try std.sys.Fs.exists("$data/$RECOVERY_FILE")) != .Ok(false) && !a.replace {
+        // Another key would not open the old secrets either.
+        if (try public_keys(data)).is_err() { fail Refused { code: "RECOVERY_KEY_EXISTS", cause: "There is a recovery key already, but this server cannot open secrets now", next: [owner_step("sudo rosarium recovery-key --restore")] } }
+        fail Refused { code: "RECOVERY_KEY_EXISTS", cause: "There is a recovery key already. Another one does not open the secrets that are in the repository now", next: [owner_step("sudo rosarium recovery-key --replace, and then encrypt every secret again")] }
+    }
+    let writes = save_recovery(data, a.public) catch {
+        Closed { code, why } => fail bad_key(code, why)
+        std.os.Errno { .. } => fail not_safe()
+    }
+    Plan { effects: Effects { action: RECOVERY, target: "secrets", lines: ["New secrets are encrypted for this server and for this recovery key"] }, writes, next }
+}
+
+/// The answer to `secret`: a file for the repository. Nobody has seen the values in it.
+@derive(std.Json, std.JsonSchema)
+struct SecretFile { v: u64, ok: bool, file: str, text: str, encrypted_for: Vec<str>, next: Vec<Step> }
+
+const MAX_KEYS: u64 = 50
+
+/// Whether this can be a name inside a Secret.
+fn is_secret_key(text: str) -> bool {
+    if text == "" || text.len() > 253 || text == "." || text == ".." { return false }
+    for c in std.bytes.of_str(text) { if !is_name_byte(c) && c != '_' { return false } }
+    true
+}
+
+/// What the cluster takes as the name of a Secret: small letters, digits, dashes and dots.
+fn is_object_name(text: str) -> bool {
+    if text.len() > 253 { return false }
+    text.split(".").all({ part => is_label(part) })
+}
+
+/// A Secret for the cluster, with these values. Nothing in the names can end a line.
+fn secret_text(name: str, space: str, keys: Vec<str>, values: Vec<str>) -> str {
+    let data: Vec<str> = []
+    for i in 0..keys.len() { data.push("${std.json.encode(keys[i])}:${std.json.encode(values[i])}") }
+    "apiVersion: v1\nkind: Secret\nmetadata:\n  name: ${std.json.encode(name)}\n  namespace: ${std.json.encode(space)}\ntype: Opaque\nstringData: {${std.text.join(data, ",")}}\n"
+}
+
+fn check_secret(a: SecretArgs) -> Option<str> {
+    if !is_label(a.app) { return .Some("app must be the name of a folder in apps, in small letters") }
+    if !is_object_name(a.name) { return .Some("name must be a name for an object, in small letters") }
+    if !is_label(a.space) { return .Some("namespace must be the name of a namespace") }
+    if a.keys.is_empty() || a.keys.len() > MAX_KEYS || a.keys.any({ k => !is_secret_key(k) }) { return .Some("keys must have 1 to $MAX_KEYS names, such as password") }
+    for i in 0..a.keys.len() { if a.keys.slice(0, i).contains(a.keys[i]) { return .Some("a name in keys is there twice") } }
+    .None
+}
+
+fn secret_file(a: SecretArgs, values: Vec<str>, to: Vec<str>) -> str needs { std.sys.Random } {
+    let text = seal_secret(secret_text(a.name, a.space, a.keys, values), to) catch { Closed { code, why } => return failure(code, why, owner_step("sudo rosarium recovery-key")) }
+    let file = "apps/${a.app}/${a.name}.age"
+    std.json.encode(SecretFile { v: 1, ok: true, file: file.clone(), text, encrypted_for: to.clone(), next: [Step { action: "write text to $file, and commit it in a pull request", needs: "operate" }] })
+}
+
+fn secret_answer(data: str, a: SecretArgs) -> str needs { std.sys.Fs, std.sys.Random } {
+    if check_secret(a) is .Some(why) { return wrong_call(why) }
+    let to = public_keys(data) catch { Closed { code, why } => return failure(code, why, owner_step("sudo rosarium recovery-key")) }
+    let values: Vec<str> = []
+    // 192 random bits, in characters that every program and address accepts.
+    for _ in a.keys { values.push(std.enc.hex_str(std.sys.Random.bytes(24) catch { std.os.Errno { .. } => return failure("DATA_UNREADABLE", "This server gives no random numbers", owner_step("check the server")) })) }
+    secret_file(a, values, to)
+}

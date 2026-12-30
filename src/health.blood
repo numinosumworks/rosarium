@@ -1,0 +1,101 @@
+namespace rosarium
+
+/// How one object is doing. `why` is in Rosarium's own words.
+@derive(std.Eq, std.Show)
+pub enum Health { Good, Starting { why: str }, Failed { why: str } }
+
+fn has_health(id: Id) -> bool {
+    match (id.group, id.kind) {
+        ("apps", "Deployment") | ("apps", "StatefulSet") | ("apps", "DaemonSet") | ("batch", "Job") | ("", "Pod") | ("", "PersistentVolumeClaim") => true,
+        _ => false,
+    }
+}
+
+/// Whether what an object stands for runs, from what the cluster says about it.
+fn health_of(id: Id, v: std.json.Value) -> Health {
+    let name = name_of(id)
+    if v.is_null() { return .Starting { why: "$name is not in the cluster" } }
+    match (id.group, id.kind) {
+        ("batch", "Job") => {
+            for c in list_in(v, ["status", "conditions"]) {
+                if text_in(c, ["status"]) != "True" { continue }
+                if text_in(c, ["type"]) == "Complete" { return .Good }
+                if text_in(c, ["type"]) == "Failed" { return .Failed { why: "$name failed" } }
+            }
+            if value_in(v, ["spec", "suspend"]).as_bool() == .Some(true) { .Good } else { .Starting { why: "$name is not finished" } }
+        }
+        ("", "Pod") => {
+            let phase = text_in(v, ["status", "phase"])
+            if phase == "Failed" { return .Failed { why: "$name failed" } }
+            if phase == "Succeeded" || list_in(v, ["status", "conditions"]).any({ c => text_in(c, ["type"]) == "Ready" && text_in(c, ["status"]) == "True" }) { .Good } else { .Starting { why: "$name is not ready" } }
+        }
+        // A claim can wait for the first program that uses it, and that program is looked at itself.
+        ("", "PersistentVolumeClaim") => if text_in(v, ["status", "phase"]) == "Lost" { .Failed { why: "the volume of $name is gone" } } else { .Good },
+        ("apps", _) => {
+            if number_in(v, ["status", "observedGeneration"], 0) < number_in(v, ["metadata", "generation"], 0) { return .Starting { why: "the cluster has not looked at $name yet" } }
+            if id.kind == "DaemonSet" {
+                let wanted = number_in(v, ["status", "desiredNumberScheduled"], 0)
+                let is_new = text_in(v, ["spec", "updateStrategy", "type"]) == "OnDelete" || number_in(v, ["status", "updatedNumberScheduled"], 0) >= wanted
+                return counted(name, number_in(v, ["status", "numberAvailable"], 0), wanted, is_new)
+            }
+            let wanted = number_in(v, ["spec", "replicas"], 1)
+            let is_new = number_in(v, ["status", "updatedReplicas"], 0) >= wanted
+            if id.kind == "StatefulSet" {
+                if text_in(v, ["spec", "updateStrategy", "type"]) == "OnDelete" || number_in(v, ["spec", "updateStrategy", "rollingUpdate", "partition"], 0) > 0 { is_new = true }
+                return counted(name, number_in(v, ["status", "availableReplicas"], number_in(v, ["status", "readyReplicas"], 0)), wanted, is_new)
+            }
+            // The old version still runs while the new one starts.
+            if number_in(v, ["status", "replicas"], 0) > wanted { is_new = false }
+            counted(name, number_in(v, ["status", "availableReplicas"], 0), wanted, is_new)
+        }
+        _ => .Good,
+    }
+}
+
+priv fn counted(name: str, ready: u64, wanted: u64, is_new: bool) -> Health {
+    if ready < wanted { return .Starting { why: "$name has $ready of $wanted copies ready" } }
+    if is_new { .Good } else { .Starting { why: "$name still runs an older version" } }
+}
+
+/// Words with which the cluster says why a container does not run. Anything else could come from
+/// the program in the container.
+const REASONS: [str; 13] = ["ImagePullBackOff", "ErrImagePull", "InvalidImageName", "ErrImageNeverPull", "CrashLoopBackOff", "CreateContainerConfigError", "CreateContainerError", "RunContainerError", "ContainerCannotRun", "OOMKilled", "Error", "ContainerCreating", "StartError"]
+
+/// Why the containers of an app do not run, as far as the cluster says it.
+fn pod_reasons(id: Id, v: std.json.Value) -> Vec<str> needs { Cluster } {
+    let words: Vec<str> = []
+    let labels = value_in(v, ["spec", "selector", "matchLabels"])
+    for key in names_in(labels) { if is_plain_label(key) && is_plain_label(text_in(labels, [key.clone()])) { words.push("${key.replace("/", "%2F")}%3D${text_in(labels, [key.clone()])}") } }
+    if words.is_empty() || id.group != "apps" { return [] }
+    let (status, found) = ask_json("/api/v1/namespaces/${id.space}/pods?labelSelector=${std.text.join(words, "%2C")}") catch { Unreachable { .. } => return [] }
+    if status != 200 { return [] }
+    let reasons: Vec<str> = []
+    for pod in list_in(found, ["items"]) {
+        for c in list_in(pod, ["status", "conditions"]) {
+            if text_in(c, ["type"]) == "PodScheduled" && text_in(c, ["status"]) == "False" { add_reason(mut reasons, "no server has room for it, or its volume is missing") }
+        }
+        for part in ["initContainerStatuses", "containerStatuses"] {
+            for c in list_in(pod, ["status", part.clone()]) {
+                for place in [["state", "waiting"], ["lastState", "terminated"], ["state", "terminated"]] {
+                    let at: Vec<str> = [place[0].clone(), place[1].clone()]
+                    let what = value_in(c, at)
+                    let reason = text_in(what, ["reason"])
+                    let is_known = false
+                    for r in REASONS { if r == reason { is_known = true } }
+                    if !is_known { continue }
+                    let code = value_in(what, ["exitCode"]).as_i64()
+                    add_reason(mut reasons, "container ${visible(shorten(text_in(c, ["name"]), 63))}: $reason${if code is .Some(n) { " with exit code $n" } else { "" }}")
+                }
+            }
+        }
+    }
+    reasons
+}
+
+priv fn add_reason(mut reasons: Vec<str>, text: str) { if reasons.len() < 6 && !reasons.contains(text) { reasons.push(text.clone()) } }
+
+priv fn is_plain_label(text: str) -> bool {
+    if text == "" || text.len() > 253 { return false }
+    for c in std.bytes.of_str(text) { if !is_name_byte(c) && c != '/' && c != '_' { return false } }
+    true
+}

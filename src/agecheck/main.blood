@@ -1,0 +1,4 @@
+namespace rosarium.agecheck
+
+/// Opens and makes `age` files for `tools/age-test.py`. It is not in the product.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Random } { rosarium.run_age_check(std.os.args()) }

@@ -1,0 +1,139 @@
+namespace rosarium
+
+/// The name under which the cluster remembers which fields belong to Rosarium.
+const MANAGER: str = "rosarium"
+
+/// Nothing can be asked or changed now.
+@derive(std.Eq, std.Show)
+pub struct Unreachable { why: str }
+
+/// `method` is GET, DELETE, PATCH for server-side apply, or JSON-PATCH.
+pub struct Question { method: str, path: str, body: str = "" }
+pub struct Answer { status: u16, body: Vec<u8> }
+
+/// The cluster, or something that pretends to be one.
+pub service Cluster { fn ask(q: Question) -> Answer fails { Unreachable } }
+
+/// How the cluster is reached. Only Rosarium's own user can read the file, and `token` is never shown.
+@derive(std.Json, std.Eq)
+@std.Json(deny_unknown_fields)
+pub struct Access { server: str, ca: str, token: str }
+
+/// Trusts only the authority of one cluster.
+pub layer ClusterRoots(ca: str): std.sys.TlsRoots {
+    fn system_roots() -> std.sys.RootSource fails { std.sys.IoError } {
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_str(ca)
+        .Pem { bytes }
+    }
+}
+
+/// The largest answer that is read.
+const MAX_ANSWER: u64 = 16_777_216
+
+/// The cluster of the owner, reached with the account that `connect` made.
+pub layer Cluster.Live(access: Access): Cluster needs { http.Client } {
+    fn ask(q: Question) -> Answer fails { Unreachable } {
+        try {
+            let url = "${access.server}${q.path}"
+            let request = match q.method {
+                "PATCH" => http.ClientRequest.patch(url).with_header("Content-Type", "application/apply-patch+yaml")?.with_bytes_body(std.bytes.of_str(q.body)),
+                "POST" => http.ClientRequest.post(url).with_header("Content-Type", "application/json")?.with_bytes_body(std.bytes.of_str(q.body)),
+                "JSON-PATCH" => http.ClientRequest.patch(url).with_header("Content-Type", "application/json-patch+json")?.with_bytes_body(std.bytes.of_str(q.body)),
+                "DELETE" => http.ClientRequest.delete(url).with_header("Content-Type", "application/json")?.with_bytes_body(std.bytes.of_str(q.body)),
+                _ => http.ClientRequest.get(url),
+            }
+            let sent = request.with_bearer(access.token)?.with_timeout(http.ClientTimeout { connect_ms: 3000, headers_ms: 30_000, total_ms: 40_000, idle_ms: 10_000 }).with_max_response_bytes(MAX_ANSWER)
+            let answer = http.Client.execute(sent)?
+            if answer.status == 401 { fail Unreachable { why: "The cluster does not know the account of Rosarium" } }
+            if answer.status == 429 || answer.status >= 500 && answer.status != 500 { fail Unreachable { why: "The cluster is busy or starting, with status ${answer.status}" } }
+            Answer { status: answer.status, body: answer.bytes().to_vec() }
+        } catch {
+            http.ClientError.Request { kind, .. } => fail Unreachable { why: match kind {
+                .Tls { .. } => "The cluster has another certificate than when it was connected",
+                _ => "Nothing answers at ${access.server}",
+            } },
+            http.ClientError.Response { .. } => fail Unreachable { why: "The cluster gave an answer that cannot be read" },
+            Unreachable { why } => fail Unreachable { why },
+            _ => fail Unreachable { why: "The request for the cluster cannot be sent" },
+        }
+    }
+}
+
+fn ask_json(path: str) -> (u16, std.json.Value) needs { Cluster } fails { Unreachable } {
+    let answer = Cluster.ask(Question { method: "GET", path: path.clone() })?
+    // For a group that it does not know, the cluster answers with plain text.
+    if answer.status == 404 { return (404, .Null) }
+    (answer.status, json_answer(answer)?)
+}
+
+fn json_answer(answer: Answer) -> std.json.Value fails { Unreachable } {
+    std.json.Value.parse_bytes(answer.body) catch { std.json.Bad { .. } => fail Unreachable { why: "The cluster gave an answer that cannot be read, with status ${answer.status}" } }
+}
+
+/// A kind of object that the cluster knows.
+@derive(std.Eq)
+pub struct Kind { group: str, version: str, kind: str, plural: str, has_space: bool }
+
+/// The kinds that were asked for already. A group version that is not there has none.
+pub struct Kinds { known: Map<str, Vec<Kind>> = Map.new() }
+
+priv fn base_of(group: str, version: str) -> str { if group == "" { "/api/$version" } else { "/apis/$group/$version" } }
+
+/// The kind of an object, or nothing when the cluster does not know it.
+fn Kinds.find(mut all_kinds: Kinds, group: str, version: str, kind: str) -> Option<Kind> needs { Cluster } fails { Unreachable } {
+    let base = base_of(group, version)
+    if !all_kinds.known.contains(base) {
+        let (status, found) = ask_json(base)?
+        if status != 200 && status != 404 { fail Unreachable { why: "The cluster does not say what it knows, with status $status" } }
+        let all: Vec<Kind> = []
+        for r in list_in(found, ["resources"]) {
+            let plural = text_in(r, ["name"])
+            // A name with a slash is a part of an object, such as its status.
+            if plural.contains("/") || !is_plain_name(plural) { continue }
+            all.push(Kind { group: group.clone(), version: version.clone(), kind: text_in(r, ["kind"]), plural, has_space: value_in(r, ["namespaced"]).as_bool() ?? false })
+        }
+        all_kinds.known.insert(base.clone(), all)
+    }
+    for k in all_kinds.known.get_cloned(base) ?? [] { if k.kind == kind { return .Some(k.clone()) } }
+    .None
+}
+
+/// The kind of something that was made earlier. Its version may be gone after an update of the cluster.
+fn Kinds.find_any(mut all_kinds: Kinds, group: str, version: str, kind: str) -> Option<Kind> needs { Cluster } fails { Unreachable } {
+    if all_kinds.find(group, version, kind)? is .Some(k) { return .Some(k) }
+    if group == "" { return .None }
+    let (status, found) = ask_json("/apis/$group")?
+    if status == 404 { return .None }
+    // Something that is only out of reach is not gone.
+    if status != 200 { fail Unreachable { why: "The cluster does not say what it knows about $group, with status $status" } }
+    for v in list_in(found, ["versions"]) {
+        let other = text_in(v, ["version"])
+        if !is_plain_name(other) { continue }
+        if all_kinds.find(group, other, kind)? is .Some(k) { return .Some(k) }
+    }
+    .None
+}
+
+/// Where the cluster keeps an object.
+fn path_of(k: Kind, space: str, name: str) -> str {
+    let base = base_of(k.group, k.version)
+    if k.has_space { "$base/namespaces/$space/${k.plural}/$name" } else { "$base/${k.plural}/$name" }
+}
+
+/// Why the cluster refuses something. For a secret, only which fields are wrong is said, because
+/// the cluster repeats their values.
+fn refusal_of(status: u16, body: std.json.Value, is_secret: bool) -> str {
+    if status == 403 { return "the account of Rosarium may not do this in the cluster" }
+    if !is_secret { return "the cluster refuses it: ${visible(shorten(text_in(body, ["message"]), 600))}" }
+    let fields: Vec<str> = []
+    for c in list_in(body, ["details", "causes"]) { if fields.len() < 5 { fields.push(field_name(text_in(c, ["field"]))) } }
+    if fields.is_empty() { "the cluster refuses it with status $status. The reason is not shown, because it can hold a part of the secret" } else { "the cluster refuses these fields: ${std.text.join(fields, ", ")}" }
+}
+
+/// The name of a field without anything in brackets, where the cluster can put values.
+priv fn field_name(text: str) -> str {
+    let end = text.find("[") ?? text.len()
+    let name = visible(shorten(text[..end].clone(), 80))
+    if name == "" { "one without a name" } else { name }
+}

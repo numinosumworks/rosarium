@@ -1,0 +1,31 @@
+name: agent
+
+on:
+  pull_request:
+    paths: [src/**, tools/agent-test.py, tools/fake_cluster.py, .github/workflows/agent.yml, package.lock]
+
+permissions:
+  contents: read
+
+jobs:
+  agent:
+    name: agent (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/blood
+      - run: blood build rosarium.main -o target/rosarium
+      - run: blood build rosarium.agecheck.main -o target/agecheck
+      - name: An agent that wants more than it may, and the owner beside it
+        run: python3 tools/agent-test.py target/rosarium target/agecheck --sudo

@@ -1,0 +1,49 @@
+namespace rosarium
+
+fn status_of(move version: str, move repository: str, move cluster: str, apps: u64) -> StatusReport {
+    StatusReport { v: 1, ok: true, version, running_seconds: 1, healthy: true, repository, branch: "main", newest_commit: "a", running_commit: "a", held: false, branch_read: "", cluster_compared: if cluster == "connected" { "now" } else { "" }, cluster, apps_healthy: apps, apps, waiting: [], change_limit: 10, secret_keys: [], faults: [] }
+}
+
+test "a new version must know and reach what the one before did" {
+    let before: Option<StatusReport> = .Some(status_of("0.1.0", "r", "connected", 3))
+    assert missing_in(.Some(status_of("0.2.0", "r", "connected", 3)), "0.2.0", before) == ""
+    assert missing_in(.None, "0.2.0", before).contains("does not answer")
+    assert missing_in(before, "0.2.0", before).contains("Another version")
+    assert missing_in(.Some(status_of("0.2.0", "", "connected", 3)), "0.2.0", before).contains("the repository")
+    assert missing_in(.Some(status_of("0.2.0", "r", "not reachable", 3)), "0.2.0", before).contains("compare the cluster")
+    assert missing_in(.Some(status_of("0.2.0", "r", "connected", 2)), "0.2.0", before).contains("2 apps instead of 3")
+    // Without a cluster before, a new version is not blamed for it.
+    assert missing_in(.Some(status_of("0.2.0", "r", "not reachable", 0)), "0.2.0", .Some(status_of("0.1.0", "r", "not reachable", 0))) == ""
+}
+
+test "a new version that finds its data damaged is not healthy" {
+    let now = status_of("0.2.0", "r", "connected", 3)
+    now.faults.push(Fault { code: "DATA_DAMAGED", cause: "owned.json cannot be read", about: "owned.json", next: [] })
+    assert missing_in(.Some(now.clone()), "0.2.0", .Some(status_of("0.1.0", "r", "connected", 3))).contains("cannot use the data")
+}
+
+fn own_named(move name: str, move uid: str) -> Owned { Owned { id: Id { group: "", kind: "ConfigMap", space: "web", name }, version: "v1", app: "site", uid } }
+
+test "going back never forgets an object that was made meanwhile" {
+    let all = join_own([own_named("old", "1"), own_named("both", "1")], [own_named("both", "2"), own_named("new", "3")])
+    assert all.map({ o => "${o.id.name} ${o.uid}" }) == ["both 2", "new 3", "old 1"]
+}
+
+test "a value confirms only the effects that were shown" {
+    let effects = Effects { action: ROLLBACK, target: "0.1.0", lines: ["one"] }
+    let .Some(preview) = unless_confirmed(effects, ROLLBACK, "") else { assert false; return }
+    let shown = std.json.decode<ChangeAnswer>(preview)?
+    assert shown.ok && !shown.changed && shown.confirm != ""
+    assert unless_confirmed(effects, ROLLBACK, shown.confirm).is_none()
+    effects.lines.push("two")
+    let .Some(again) = unless_confirmed(effects, ROLLBACK, shown.confirm) else { assert false; return }
+    assert again.contains("PREVIEW_OUTDATED")
+}
+
+test "a refused command can be passed on without its old confirmation" {
+    assert words_of(["--file", "/tmp/a b", "--confirm", "123"]) == " --file '/tmp/a b'"
+}
+
+test "the service holds no right and changes only its own folder" {
+    for line in ["User=rosarium", "CapabilityBoundingSet=\n", "NoNewPrivileges=yes", "ProtectSystem=strict", "StateDirectoryMode=0700", "ProtectHome=yes"] { assert SERVICE.contains(line) }
+}

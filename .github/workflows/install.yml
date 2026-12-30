@@ -1,0 +1,61 @@
+name: install
+
+on:
+  pull_request:
+    paths: [src/**, install.sh, tools/install-test.py, tools/fake_cluster.py, tools/real_cluster.py, tools/make-*.sh, tools/system.Dockerfile, .github/workflows/install.yml, package.lock]
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    name: install (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/blood
+      - name: Make releases with a throwaway key
+        run: |
+          mkdir "$RUNNER_TEMP/releases"
+          tools/make-test-releases.sh "$RUNNER_TEMP/releases"
+      # Only for the fresh-agent test. It has a throwaway key, and is no release.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-release-${{ matrix.arch }}
+          path: |
+            ${{ runner.temp }}/releases/first.release
+            ${{ runner.temp }}/releases/install.sh
+          retention-days: 5
+      - name: Install, upgrade, break and remove it on each supported system
+        run: |
+          failed=
+          for system in debian:12 debian:13 ubuntu:24.04 ubuntu:26.04; do
+            echo "::group::$system"
+            docker build --quiet --build-arg "BASE=$system" --file tools/system.Dockerfile --tag rosarium-system tools
+            docker run --detach --name system --privileged --cgroupns=private --tmpfs /run --tmpfs /tmp:exec rosarium-system
+            docker cp "$RUNNER_TEMP/releases" system:/releases
+            docker cp tools system:/tools
+            # The test compares files before and after, so the start must be over.
+            timeout 120 sh -c 'until docker exec system systemctl is-system-running | grep -qE "^(running|degraded)$"; do sleep 1; done'
+            docker exec system python3 /tools/install-test.py /releases || failed="$failed $system"
+            docker rm --force system
+            echo "::endgroup::"
+          done
+          [ -z "$failed" ] || { echo "failed on:$failed"; exit 1; }
+      - uses: ./.github/actions/k3s
+      - name: The same beside a real k3s on this machine
+        run: |
+          sudo cp -r "$RUNNER_TEMP/releases" /releases
+          sudo chmod -R a+rX /releases
+          sudo python3 tools/install-test.py /releases --busy --k3s

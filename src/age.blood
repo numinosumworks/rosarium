@@ -1,0 +1,285 @@
+namespace rosarium
+
+// Only files for X25519 keys. Those with a password, a plugin or a post-quantum key are for others.
+// The format is described at https://github.com/C2SP/C2SP/blob/main/age.md
+
+/// Why a file cannot be opened. It never holds a part of the file.
+@derive(std.Eq, std.Show, Copy)
+pub enum AgeError {
+    /// The start of the file does not follow the format.
+    Header,
+    /// The file was encrypted for other keys.
+    NoMatch,
+    /// The start of the file was changed.
+    Mac,
+    /// The content was changed or cut off.
+    Payload,
+    /// The text form of the file does not follow the format.
+    Armor,
+}
+
+const AGE_LINE: str = "age-encryption.org/v1"
+const AGE_INFO: str = "age-encryption.org/v1/X25519"
+const ARMOR_BEGIN: str = "-----BEGIN AGE ENCRYPTED FILE-----"
+const ARMOR_END: str = "-----END AGE ENCRYPTED FILE-----"
+const CHUNK: u64 = 65536
+const TAG: u64 = 16
+const BECH32: str = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
+
+/// Opens a file with a private key. Everything that does not start like the binary form must be in
+/// the text form.
+fn age_open(data: [u8], key: [u8; 32]) -> std.bytes.Bytes fails { AgeError } {
+    if data.len() == 0 || is_binary(data) { return age_open_binary(data, key)? }
+    age_open_binary(unarmor(data)?, key)?
+}
+
+priv fn age_open_binary(data: [u8], key: [u8; 32]) -> std.bytes.Bytes fails { AgeError } {
+    let at: u64 = 0
+    if next_line(data, mut at)? != AGE_LINE { fail .Header }
+    let own = std.crypto.x25519_public(key)
+    let file_key: Vec<u8> = []
+    let stanzas: u64 = 0
+    let has_password = false
+    let mac_from: u64 = 0
+    let mac: str = ""
+    loop {
+        let start = at
+        let line = next_line(data, mut at)?
+        if line.starts_with("--- ") {
+            mac_from = start + 3
+            mac = line[4..].clone()
+            break
+        }
+        if !line.starts_with("-> ") { fail .Header }
+        // The first word is the arrow.
+        let words = line.split(" ")
+        for w in words { if w == "" { fail .Header } }
+        let body = stanza_body(data, mut at)?
+        stanzas += 1
+        // A file with a password has no other keys, so that everybody who opens it knows the password.
+        if words[1] == "scrypt" { has_password = true }
+        if words[1] != "X25519" { continue }
+        if words.len() != 3 || body.len() != 32 { fail .Header }
+        let share = unpadded(words[2])?
+        if share.len() != 32 { fail .Header }
+        let shared = std.crypto.x25519_shared(key, key_of(share)) catch { std.crypto.X25519Error.LowOrderPoint => fail .Header }
+        let salt = std.bytes.Bytes.new()
+        salt.push_bytes(share)
+        salt.push_bytes(own)
+        let wrap = key_of(std.crypto.hkdf_sha256_expand(std.crypto.hkdf_sha256_extract(salt, shared), std.bytes.of_str(AGE_INFO), 32) catch { _ => fail .Header })
+        let opened = std.bytes.Bytes.new()
+        if (try std.crypto.chacha20_poly1305_open(wrap, [0; 12], "", body, mut opened)).is_ok() && file_key.is_empty() { file_key = opened.view_of().to_vec() }
+    }
+    if stanzas == 0 || has_password && stanzas > 1 { fail .Header }
+    let given = unpadded(mac)?
+    if given.len() != 32 { fail .Header }
+    if file_key.is_empty() { fail .NoMatch }
+    let mac_key = std.crypto.hkdf_sha256_expand(std.crypto.hkdf_sha256_extract("", file_key), "header", 32) catch { _ => fail .Mac }
+    let wanted = std.crypto.hmac_sha256(mac_key, data[0..mac_from])
+    if !std.crypto.ct_eq(wanted, given) { fail .Mac }
+    if data.len() < at + 16 { fail .Header }
+    let nonce = data[at..at + 16]
+    let stream = key_of(std.crypto.hkdf_sha256_expand(std.crypto.hkdf_sha256_extract(nonce, file_key), "payload", 32) catch { _ => fail .Payload })
+    open_stream(data[at + 16..], stream)?
+}
+
+/// The pieces of the content. The last one is marked, so that nobody can cut the file off.
+priv fn open_stream(data: [u8], key: [u8; 32]) -> std.bytes.Bytes fails { AgeError } {
+    let out = std.bytes.Bytes.new()
+    let at: u64 = 0
+    let number: u64 = 0
+    loop {
+        let end = std.num.min(at + CHUNK + TAG, data.len())
+        let is_last = end == data.len()
+        if end - at < TAG || is_last && end - at == TAG && number > 0 { fail .Payload }
+        std.crypto.chacha20_poly1305_open(key, chunk_nonce(number, is_last), "", data[at..end], mut out) catch { _ => fail .Payload }
+        if is_last { return out }
+        at = end
+        number += 1
+    }
+}
+
+priv fn chunk_nonce(number: u64, is_last: bool) -> [u8; 12] {
+    let nonce: [u8; 12] = [0; 12]
+    for i in 0..8 { nonce[10 - i] = (number >> (i * 8) & 255).to_u8() }
+    if is_last { nonce[11] = 1 }
+    nonce
+}
+
+/// Encrypts for every public key in `to`.
+fn age_seal(plain: [u8], to: Vec<[u8; 32]>) -> std.bytes.Bytes needs { std.sys.Random } fails { std.os.Errno, AgeError } {
+    if to.is_empty() { fail .Header }
+    let file_key = std.sys.Random.bytes(16)?
+    let out = std.bytes.Bytes.new()
+    out.push_str("$AGE_LINE\n")
+    for own in to {
+        let secret = key_of(std.sys.Random.bytes(32)?)
+        let share = std.crypto.x25519_public(secret)
+        let shared = std.crypto.x25519_shared(secret, own) catch { std.crypto.X25519Error.LowOrderPoint => fail .Header }
+        let salt = std.bytes.Bytes.new()
+        salt.push_bytes(share)
+        salt.push_bytes(own)
+        let wrap = key_of(std.crypto.hkdf_sha256_expand(std.crypto.hkdf_sha256_extract(salt, shared), std.bytes.of_str(AGE_INFO), 32) catch { _ => fail .Header })
+        let body = std.bytes.Bytes.new()
+        std.crypto.chacha20_poly1305_seal(wrap, [0; 12], "", file_key, mut body) catch { _ => fail .Header }
+        out.push_str("-> X25519 ${std.enc.base64_str(share, .StandardNoPad)}\n${std.enc.base64_str(body, .StandardNoPad)}\n")
+    }
+    out.push_str("---")
+    let mac_key = std.crypto.hkdf_sha256_expand(std.crypto.hkdf_sha256_extract("", file_key), "header", 32) catch { _ => fail .Mac }
+    let mac = std.crypto.hmac_sha256(mac_key, out)
+    out.push_str(" ${std.enc.base64_str(mac, .StandardNoPad)}\n")
+    let nonce = std.sys.Random.bytes(16)?
+    out.push_bytes(nonce)
+    let stream = key_of(std.crypto.hkdf_sha256_expand(std.crypto.hkdf_sha256_extract(nonce, file_key), "payload", 32) catch { _ => fail .Payload })
+    let at: u64 = 0
+    let number: u64 = 0
+    loop {
+        let end = std.num.min(at + CHUNK, plain.len())
+        let is_last = end == plain.len()
+        std.crypto.chacha20_poly1305_seal(stream, chunk_nonce(number, is_last), "", plain[at..end], mut out) catch { _ => fail .Payload }
+        if is_last { return out }
+        at = end
+        number += 1
+    }
+}
+
+/// The text form, which looks well in Git.
+fn age_armor(data: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("$ARMOR_BEGIN\n")
+    let at: u64 = 0
+    while at < data.len() {
+        let end = std.num.min(at + 48, data.len())
+        out.push_str("${std.enc.base64_str(data[at..end], .Standard)}\n")
+        at = end
+    }
+    out.push_str("$ARMOR_END\n")
+    out.to_str() ?? ""
+}
+
+/// Reads one line of the header, which holds only visible characters and spaces.
+priv fn next_line(data: [u8], mut at: u64) -> str fails { AgeError } {
+    let end = std.bytes.find_byte(data, at, data.len(), '\n')
+    if end >= data.len() { fail .Header }
+    let line = data[at..end]
+    for i in 0..line.len() { if line[i] < ' ' || line[i] > '~' { fail .Header } }
+    at = end + 1
+    std.text.from_utf8_slice(line) catch { std.Malformed { .. } => fail .Header }
+}
+
+/// Lines of 64 characters, and then one that is shorter, also when it is empty.
+priv fn stanza_body(data: [u8], mut at: u64) -> Vec<u8> fails { AgeError } {
+    let text = std.bytes.Bytes.new()
+    loop {
+        let line = next_line(data, mut at)?
+        if line.len() > 64 { fail .Header }
+        text.push_str(line)
+        if line.len() < 64 { break }
+    }
+    unpadded(text.to_str() ?? "")?
+}
+
+priv fn unpadded(text: str) -> Vec<u8> fails { AgeError } {
+    std.enc.base64_decode_vec(std.bytes.of_str(text), .StandardNoPad) catch { std.Malformed { .. } => fail .Header }
+}
+
+priv fn key_of(bytes: [u8]) -> [u8; 32] requires bytes.len() == 32 {
+    let key: [u8; 32] = [0; 32]
+    for i in 0..32 { key[i] = bytes[i] }
+    key
+}
+
+priv fn is_space(c: u8) -> bool { c == ' ' || c == '\t' || c == '\r' || c == '\n' }
+
+priv fn is_binary(data: [u8]) -> bool {
+    let start = std.bytes.of_str("age-encryption.org/")
+    data.len() >= start.len() && data[0..start.len()].eq(start)
+}
+
+priv fn unarmor(data: [u8]) -> Vec<u8> fails { AgeError } {
+    let from: u64 = 0
+    while from < data.len() && is_space(data[from]) { from += 1 }
+    let to = data.len()
+    while to > from && is_space(data[to - 1]) { to -= 1 }
+    let text = std.text.from_utf8_slice(data[from..to]) catch { std.Malformed { .. } => fail .Armor }
+    let lines = text.split("\n").map { l => if l.ends_with("\r") { l[..l.len() - 1].clone() } else { l.clone() } }
+    if lines.len() < 2 || lines[0] != ARMOR_BEGIN || lines[lines.len() - 1] != ARMOR_END { fail .Armor }
+    let out = std.bytes.Bytes.new()
+    for i in 1..lines.len() - 1 {
+        let is_last = i == lines.len() - 2
+        let line = lines[i].clone()
+        if line == "" || line.len() > 64 || !is_last && (line.len() != 64 || line.contains("=")) { fail .Armor }
+        out.push_bytes(std.enc.base64_decode_vec(std.bytes.of_str(line), .Standard) catch { std.Malformed { .. } => fail .Armor })
+    }
+    out.view_of().to_vec()
+}
+
+/// Reads a key such as `AGE-SECRET-KEY-1...` or `age1...`. `kind` is the part before the `1`.
+fn age_key(text: str, kind: str) -> [u8; 32] fails { AgeError } {
+    let lower = std.text.lower(text)
+    // Capitals and small letters may not be mixed.
+    if lower != text && std.text.upper(text) != text || !lower.starts_with("${kind}1") { fail .Header }
+    let values: Vec<u8> = []
+    for c in std.bytes.of_str(lower[kind.len() + 1..]) {
+        let place = std.bytes.find_byte(std.bytes.of_str(BECH32), 0, 32, c)
+        if place >= 32 { fail .Header }
+        values.push(place.to_u8())
+    }
+    // 52 characters for the key and 6 for the sum.
+    if values.len() != 58 || bech32_sum(kind, values) != 1 { fail .Header }
+    let key: [u8; 32] = [0; 32]
+    let bits: u32 = 0
+    let count: u32 = 0
+    let at: u64 = 0
+    for i in 0..52 {
+        bits = (bits << 5 | values[i].to_u32()) & 0xffff
+        count += 5
+        if count >= 8 {
+            count -= 8
+            key[at] = (bits >> count & 255).to_u8()
+            at += 1
+        }
+    }
+    if bits & ((1 << count) - 1) != 0 { fail .Header }
+    key
+}
+
+/// Writes a key in small letters.
+fn age_key_text(key: [u8; 32], kind: str) -> str {
+    let values: Vec<u8> = []
+    let bits: u32 = 0
+    let count: u32 = 0
+    for i in 0..32 {
+        bits = (bits << 8 | key[i].to_u32()) & 0xffff
+        count += 8
+        while count >= 5 {
+            count -= 5
+            values.push((bits >> count & 31).to_u8())
+        }
+    }
+    values.push((bits << (5 - count) & 31).to_u8())
+    let padded = values.clone()
+    for _ in 0..6 { padded.push(0) }
+    let sum = bech32_sum(kind, padded) ^ 1
+    for i in 0..6 { values.push((sum >> (5 * (5 - i)) & 31).to_u8()) }
+    let out = std.bytes.Bytes.new()
+    out.push_str("${kind}1")
+    for v in values { out.push_byte(BECH32.byte(v.to_u64())) }
+    out.to_str() ?? ""
+}
+
+priv fn bech32_sum(kind: str, values: Vec<u8>) -> u64 {
+    let all: Vec<u8> = []
+    for c in std.bytes.of_str(kind) { all.push(c >> 5) }
+    all.push(0)
+    for c in std.bytes.of_str(kind) { all.push(c & 31) }
+    all.append_cloned(values)
+    let steps: [u64; 5] = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3]
+    let sum: u64 = 1
+    for v in all {
+        let top = sum >> 25
+        sum = (sum & 0x1ffffff) << 5 ^ v.to_u64()
+        for i in 0..5 { if top >> i & 1 == 1 { sum = sum ^ steps[i] } }
+    }
+    sum
+}

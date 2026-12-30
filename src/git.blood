@@ -1,0 +1,209 @@
+namespace rosarium
+
+/// Where the files come from.
+@derive(std.Eq, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Followed {
+    repository: str,
+    branch: str,
+    /// Stands for what was followed before, so that choosing the same one again is a new beginning, too.
+    after: str = "",
+}
+
+/// Git could not do something. `why` holds nothing that the server on the other side wrote.
+@derive(std.Eq, std.Show)
+pub struct GitFailed { why: str }
+
+const REPO_FOLDER: str = "repository.git"
+const KEY_FILE: str = "repository-key"
+const HOSTS_FILE: str = "known-hosts"
+const HEAD_REF: str = "refs/rosarium/head"
+
+/// How many files and bytes the apps of one commit can have together.
+const MAX_FILES: u64 = 5000
+const MAX_BYTES: u64 = 33_554_432
+const FETCH_NS: u64 = 1_800_000_000_000
+const LOOK_NS: u64 = 120_000_000_000
+
+/// Whether `text` holds only characters that mean nothing special to `git`, `ssh` or a shell.
+priv fn is_plain_address(text: str) -> bool {
+    if text == "" || text.len() > 500 || text.starts_with("-") { return false }
+    for c in std.bytes.of_str(text) { if !is_name_byte(c) && c != '/' && c != ':' && c != '@' && c != '_' && c != '~' && c != '+' { return false } }
+    true
+}
+
+/// How the repository is reached, or nothing when the address is not allowed.
+@derive(Copy, std.Eq, std.Show)
+pub enum Way { Https, Ssh, Folder }
+
+fn way_of(repository: str, is_test: bool) -> Option<Way> {
+    if !is_plain_address(repository) { return .None }
+    if repository.starts_with("https://") {
+        let host = until(repository[8..].clone(), "/")
+        // A password in the address would be shown and logged.
+        return if host == "" || host.contains("@") || host.starts_with("-") || repository.len() < 10 + host.len() { .None } else { .Some(.Https) }
+    }
+    if repository.starts_with("ssh://") { return if ssh_host(repository) == "" { .None } else { .Some(.Ssh) } }
+    if repository.contains("://") || repository.contains("::") { return .None }
+    if repository.starts_with("/") { return if is_test { .Some(.Folder) } else { .None } }
+    if ssh_host(repository) == "" { .None } else { .Some(.Ssh) }
+}
+
+/// The host and port of an `ssh` address, as `known_hosts` writes them. Empty when it is not valid.
+fn ssh_host(repository: str) -> str {
+    let is_long = repository.starts_with("ssh://")
+    let rest = if is_long { until(repository[6..].clone(), "/") } else { until(repository, ":") }
+    let path = if is_long { repository[6 + rest.len()..].clone() } else { repository[rest.len()..].clone() }
+    let user = if rest.contains("@") { until(rest, "@") } else { "" }
+    let place = if user == "" { rest.clone() } else { rest[user.len() + 1..].clone() }
+    let host = until(place, ":")
+    let port = place[host.len()..].clone()
+    if path.len() < 2 || rest.starts_with("@") || user.starts_with("-") || host == "" || host.starts_with("-") || host.contains("@") || host.contains("/") || host.contains("_") || host.contains("~") || host.contains("+") { return "" }
+    if port == "" { return host }
+    let number = std.num.parse_u64(port[1..]) ?? 0
+    if number == 0 || number > 65535 { "" } else if number == 22 { host } else { "[$host]:$number" }
+}
+
+/// Whether `text` can be the name of a branch, and nothing else.
+fn is_branch(text: str) -> bool {
+    if text == "" || text.len() > 200 || text.starts_with("-") || text.starts_with("/") || text.ends_with("/") || text.ends_with(".") || text.ends_with(".lock") || text.contains("..") || text.contains("//") || text.contains("/.") || text.starts_with(".") { return false }
+    for c in std.bytes.of_str(text) { if !is_name_byte(c) && c != '/' && c != '_' { return false } }
+    true
+}
+
+fn is_commit(text: str) -> bool {
+    if text.len() != 40 && text.len() != 64 { return false }
+    for c in std.bytes.of_str(text) { if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') { return false } }
+    true
+}
+
+/// Runs `git` in Rosarium's copy, without any settings of this computer, hooks or questions.
+fn git(data: str, more: Vec<str>, args: Vec<str>, time: u64) -> Vec<u8> needs { std.sys.Process } fails { GitFailed } {
+    let cmd = std.sys.command("git")
+    for a in ["-C", "$data/$REPO_FOLDER", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "protocol.allow=never", "-c", "credential.helper=", "-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=60", "-c", "safe.directory=*"] { std.sys.arg(mut cmd, a) }
+    for m in more { std.sys.arg(mut cmd, m) }
+    for a in args { std.sys.arg(mut cmd, a) }
+    let ssh = "ssh -F /dev/null -i '$data/$KEY_FILE' -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile='$data/$HOSTS_FILE' -o GlobalKnownHostsFile=/dev/null -o UpdateHostKeys=no -o ConnectTimeout=20 -o ServerAliveInterval=20 -o ForwardAgent=no -o ClearAllForwardings=yes"
+    cmd.env = .Some(["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/nonexistent", "LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=/bin/false", "GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1", "GIT_NO_REPLACE_OBJECTS=1", "GIT_SSH_VARIANT=ssh", "GIT_SSH_COMMAND=$ssh"])
+    cmd.timeout_ns = time
+    let done = std.sys.run_bytes(cmd, MAX_BYTES) catch { std.sys.IoError { .. } => fail GitFailed { why: "the program git cannot be started" } }
+    if done.timed_out { fail GitFailed { why: "git took too long" } }
+    if done.truncated { fail GitFailed { why: "git gave more than 32 MB" } }
+    if !(done.status is .Code(0)) { fail GitFailed { why: git_reason(std.text.from_utf8_lossy(done.stderr)) } }
+    done.stdout
+}
+
+/// Why `git` failed, in words of Rosarium. The server can write anything into the original.
+priv fn git_reason(said: str) -> str {
+    let text = std.text.lower(said)
+    if text.contains("host key verification failed") || text.contains("host identification has changed") { return "the server has another key than the one the owner confirmed" }
+    if text.contains("permission denied") || text.contains("authentication failed") || text.contains("could not read username") { return "the server does not accept the key of Rosarium" }
+    if text.contains("could not resolve") || text.contains("name or service not known") { return "the name of the server is not known" }
+    if text.contains("couldn't find remote ref") { return "the branch does not exist" }
+    if text.contains("not found") || text.contains("does not exist") || text.contains("does not appear to be a git repository") { return "the repository does not exist, or the key may not read it" }
+    if text.contains("timed out") || text.contains("connection refused") || text.contains("unable to access") || text.contains("could not read from remote") || text.contains("unreachable") { return "the server does not answer" }
+    if text.contains("certificate") { return "the certificate of the server is not valid" }
+    if text.contains("no space left") { return "the disk is full" }
+    "git gave an error"
+}
+
+/// Makes Rosarium's copy when there is none.
+fn make_copy(data: str) needs { std.sys.Process, std.sys.Fs } fails { GitFailed } {
+    try {
+        if std.sys.Fs.exists("$data/$REPO_FOLDER/HEAD")? && std.sys.Fs.exists("$data/$REPO_FOLDER/objects")? { return }
+        if !std.sys.Fs.exists("$data/$REPO_FOLDER")? { std.sys.Fs.create_dir_mode("$data/$REPO_FOLDER", 0o700)? }
+    } catch { std.sys.IoError { .. } => fail GitFailed { why: "the copy of the repository cannot be made" } }
+    let _ = git(data, [], ["init", "--bare", "--quiet", "--template=", "."], LOOK_NS)?
+}
+
+/// Fetches the branch and returns its newest commit.
+fn fetch_head(data: str, from: Followed, is_test: bool) -> str needs { std.sys.Process, std.sys.Fs } fails { GitFailed } {
+    let .Some(way) = way_of(from.repository, is_test) else { fail GitFailed { why: "this address is not allowed" } }
+    if !is_branch(from.branch) { fail GitFailed { why: "this name of a branch is not allowed" } }
+    make_copy(data)?
+    let allowed: str = match way { .Https => "https", .Ssh => "ssh", .Folder => "file" }
+    let _ = git(data, ["-c", "protocol.$allowed.allow=always"], ["fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--no-auto-maintenance", "--end-of-options", from.repository.clone(), "+refs/heads/${from.branch}:$HEAD_REF"], FETCH_NS)?
+    let head = std.text.from_utf8_lossy(git(data, [], ["rev-parse", "--verify", "--end-of-options", "$HEAD_REF^{commit}"], LOOK_NS)?).trim().clone()
+    if !is_commit(head) { fail GitFailed { why: "the branch has no commit" } }
+    head
+}
+
+/// Whether `old` is in the history of `new`.
+fn contains_commit(data: str, new: str, old: str) -> bool needs { std.sys.Process } { (try git(data, [], ["merge-base", "--is-ancestor", old.clone(), new.clone()], LOOK_NS)).is_ok() }
+
+fn has_commit(data: str, commit: str) -> bool needs { std.sys.Process } { (try git(data, [], ["cat-file", "-e", "$commit^{commit}"], LOOK_NS)).is_ok() }
+
+/// A file in a commit: its mode, its number, its size and its place.
+pub struct Listed { mode: str, blob: str, size: u64, path: str }
+
+/// The files of all apps in a commit. A name that is not text is refused.
+fn list_files(data: str, commit: str) -> Vec<Listed> needs { std.sys.Process } fails { GitFailed, Invalid } {
+    let bytes = git(data, [], ["ls-tree", "-r", "-z", "--long", "--full-tree", commit.clone(), "--", "apps/"], LOOK_NS)?
+    let text = std.text.from_utf8(bytes) catch { std.Malformed { .. } => fail Invalid { file: "apps", line: 0, why: "the name of a file is not valid text" } }
+    let files: Vec<Listed> = []
+    let total: u64 = 0
+    for entry in text.split("\0") {
+        if entry == "" { continue }
+        let tab = entry.find("\t") ?? entry.len()
+        let words = entry[..tab].clone().split(" ").filter({ w => w != "" })
+        if words.len() != 4 || tab + 1 >= entry.len() { fail GitFailed { why: "git gave a list that cannot be read" } }
+        let path = entry[tab + 1..].clone()
+        if words[0] == "120000" { fail Invalid { file: visible(path), line: 0, why: "this is a link, and Rosarium does not follow links" } }
+        if words[1] != "blob" { fail Invalid { file: visible(path), line: 0, why: "this is not a file" } }
+        if app_of(path).is_none() {
+            if app_of(small_letters(path)).is_some() { fail Invalid { file: visible(path), line: 0, why: "the end of the name must be in small letters, such as .yaml" } }
+            continue
+        }
+        let size = std.num.parse_u64(words[3]) ?? 0
+        if size > MAX_FILE { fail Invalid { file: visible(path), line: 0, why: "the file is larger than 1.5 MB" } }
+        total += size
+        files.push(Listed { mode: words[0].clone(), blob: words[2].clone(), size, path })
+        if files.len() > MAX_FILES || total > MAX_BYTES { fail Invalid { file: "apps", line: 0, why: "there are more than $MAX_FILES files or 32 MB of them" } }
+    }
+    files
+}
+
+priv fn small_letters(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for b in std.bytes.of_str(text) { out.push_byte(if b >= 'A' && b <= 'Z' { b + 32 } else { b }) }
+    std.text.from_utf8_lossy(out)
+}
+
+/// Reads one file by its number. The number is made from what is in it, so it never changes.
+fn read_blob(data: str, blob: str) -> Vec<u8> needs { std.sys.Process } fails { GitFailed } {
+    if !is_commit(blob) { fail GitFailed { why: "git gave a list that cannot be read" } }
+    git(data, [], ["cat-file", "blob", blob.clone()], LOOK_NS)?
+}
+
+/// Which files an app has in a commit, as one number. Empty when it has none.
+fn app_print(files: Vec<Listed>, app: str) -> str {
+    let all = std.bytes.Bytes.new()
+    for f in files { if app_of(f.path) == .Some(app.clone()) { all.push_str("${f.blob} ${f.path}\0") } }
+    if all.is_empty() { return "" }
+    let print = sha256_hex(all)
+    print[..16].clone()
+}
+
+fn apps_in(files: Vec<Listed>) -> Vec<str> {
+    let apps: Vec<str> = []
+    for f in files { if app_of(f.path) is .Some(app) { if !apps.contains(app) { apps.push(app) } } }
+    apps
+}
+
+/// The commands that undo everything after `to` in a pull request, for the agent to run.
+fn revert_command(data: str, to: str, from: str) -> str needs { std.sys.Process } {
+    let all = try { std.text.from_utf8_lossy(git(data, [], ["rev-list", "--first-parent", "--parents", "--max-count=31", "$to..$from"], LOOK_NS)?) } catch { GitFailed { .. } => return "" }
+    let steps: Vec<str> = []
+    for line in all.lines() {
+        let words = line.split(" ")
+        if words.len() > 1 { steps.push(if words.len() > 2 { "git revert --no-edit -m 1 ${words[0]}" } else { "git revert --no-edit ${words[0]}" }) }
+    }
+    if steps.is_empty() || steps.len() > 30 { return "git restore --source=$to --staged --worktree -- apps && git commit -m 'Go back to ${to[..12]}'" }
+    std.text.join(steps, " && ")
+}
+
+/// The first line of the message of a commit. Anybody can write anything there.
+fn subject_of(data: str, commit: str) -> str needs { std.sys.Process } {
+    let text = try git(data, [], ["log", "-1", "--no-show-signature", "--format=%s", commit.clone()], LOOK_NS)
+    match text { .Ok(bytes) => visible(shorten(std.text.from_utf8_lossy(bytes).trim().clone(), 100)), .Err(_) => "(unknown)" }
+}

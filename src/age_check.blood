@@ -1,0 +1,45 @@
+namespace rosarium
+
+/// Opens and makes files for `tools/age-test.py`. Of an opened file it prints only a sum.
+/// Runs with `open KEY FILE`, `seal PUBLIC... FILE`, or on a data folder with `recovery DATA PUBLIC`,
+/// `restore DATA PRIVATE`, `make DATA FILE` and `read DATA FILE`.
+pub fn run_age_check(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Random } {
+    if args.len() < 3 { return 2 }
+    let last = args[args.len() - 1].clone()
+    let said = try {
+        match args[0] {
+            "open" => how_it_ended(std.sys.Fs.read(last)?, args[1])?,
+            "seal" => seal_secret(std.sys.Fs.read_text(last)?, args.slice(1, args.len() - 1))?,
+            "recovery" => save_all(save_recovery(args[1], last)?)?
+            "restore" => save_all(restore_recovery(args[1], last)?)?
+            "make" => seal_secret(std.sys.Fs.read_text(last)?, public_keys(args[1])?)?,
+            "read" => "success ${sha256_hex(std.bytes.of_str(open_secret(args[1], std.sys.Fs.read(last)?)?))}\n",
+            _ => return 2,
+        }
+    } catch {
+        Closed { code, why } => "$code: $why\n"
+        std.sys.IoError { path, .. } => "cannot use $path\n"
+        std.Malformed { .. } => "not text\n"
+        std.os.Errno { .. } => "no random numbers\n"
+    }
+    std.sys.Stdio.write_out(said) ?? ()
+    0
+}
+
+/// The words of the official tests.
+priv fn how_it_ended(file: [u8], key: str) -> str fails { Closed } {
+    let .Some(private) = private_of(key) else { fail Closed { code: "KEY_MISSING", why: "this is not a private key" } }
+    match try age_open(file, private) {
+        .Ok(plain) => "success ${sha256_hex(plain)}\n",
+        .Err(AgeError.Header) => "header failure\n",
+        .Err(AgeError.NoMatch) => "no match\n",
+        .Err(AgeError.Mac) => "HMAC failure\n",
+        .Err(AgeError.Payload) => "payload failure\n",
+        .Err(AgeError.Armor) => "armor failure\n",
+    }
+}
+
+priv fn save_all(writes: Vec<FileWrite>) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    for w in writes { write_one(w)? }
+    "ok\n"
+}

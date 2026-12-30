@@ -1,0 +1,83 @@
+namespace rosarium
+
+/// Runs `rosarium ui`: starts the terminal, and asks the running Rosarium for the screen. Only here
+/// and in `main` may the services of the terminal be used, see `tools/check-screen.sh`.
+fn start_screen(args: [str]) -> (u8, str) needs { std.tasks.Tasks, std.sys.Env, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys } {
+    let options = tool_options(args) catch { WrongUse {} => return wrong_ui() }
+    if options.json || !options.rest.is_empty() { return wrong_ui() }
+    if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) { return (2, failure("NO_TERMINAL", "The screen needs a terminal", read_step("status"))) }
+    let config = tui.RunConfig { title: "rosarium", mouse: false }
+    let rt = tui.Runtime.new<News>(80, 24, ui.tokens.Theme.Dark, terminal.caps_from_env(), config)
+    let wake = terminal.WakeChannel.open()
+    defer terminal.WakeChannel.close(move wake)
+    let inbox = std.sync.Channel.new<News>(64)
+    defer std.sync.Channel.release(inbox)
+    let questions = std.sync.Channel.new<ScreenCall>(64)
+    defer std.sync.Channel.release(questions)
+    // The stop has a way of its own, so it never waits for another answer.
+    let stops = std.sync.Channel.new<ScreenCall>(4)
+    defer std.sync.Channel.release(stops)
+    let screen = Screen { socket: options.socket.clone() }
+    let waker = wake.waker()
+    let status: i32 = 0
+    scope {
+        let all = std.tasks.scope_token()
+        let asking = fork { ask_all(options.socket, questions, inbox, waker) }
+        let stopping = fork { ask_all(options.socket, stops, inbox, waker) }
+        let ticking = fork { tick(inbox, waker) }
+        send_all_questions(refresh(mut screen), questions, stops)
+        status = tui.run(
+            mut rt, mut screen, config, wake, inbox,
+            { mut s, mut v => draw_screen(mut s, mut v) },
+            { mut s, move news => act_on(screen_news(mut s, move news, std.sys.Clock.now()), questions, stops) },
+            { mut s, ev, _ => act_on(screen_key(mut s, ev, std.sys.Clock.now()), questions, stops) },
+        )
+        std.sync.Channel.close(questions)
+        std.sync.Channel.close(stops)
+        std.sync.Channel.close(inbox)
+        all.cancel()
+        asking.join_ok()
+        stopping.join_ok()
+        ticking.join_ok()
+    }
+    if status != 0 { return (1, "") }
+    screen_end(screen)
+}
+
+priv fn wrong_ui() -> (u8, str) { (2, failure("WRONG_USE", "Use: rosarium ui [--socket PATH]", read_step("status"))) }
+
+/// The only place that writes text on the screen. `screen_lines` has made it harmless.
+priv fn draw_screen(mut s: Screen, mut v: tui.View<News>) {
+    s.width = v.width().to_u64()
+    s.height = v.height().to_u64()
+    let lines = screen_lines(mut s)
+    v.col(tui.Box {}) { mut v => for l in lines { v.text(l) } }
+}
+
+priv fn act_on(r: Reaction, questions: std.sync.Channel<ScreenCall>, stops: std.sync.Channel<ScreenCall>) -> tui.Action {
+    send_all_questions(r.asks, questions, stops)
+    r.action
+}
+
+priv fn send_all_questions(asks: Vec<ScreenCall>, questions: std.sync.Channel<ScreenCall>, stops: std.sync.Channel<ScreenCall>) {
+    for q in asks { if q.call.tool == PAUSE { let _ = stops.send(q.clone()) } else { let _ = questions.send(q.clone()) } }
+}
+
+/// Asks one question after the other, until the screen closes.
+priv fn ask_all(socket: str, questions: std.sync.Channel<ScreenCall>, inbox: std.sync.Channel<News>, waker: terminal.Waker) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, terminal.TermWakeSys } {
+    while !std.tasks.scope_cancelled() {
+        let q = questions.recv() catch { std.sync.ChannelClosed { .. } => return }
+        let (code, answer) = ask_tool(socket, q.call)
+        let _ = inbox.send(News.Answer { told: Told { number: q.number, tool: q.call.tool.clone(), code, answer } })
+        let _ = waker.wake()
+    }
+}
+
+priv fn tick(inbox: std.sync.Channel<News>, waker: terminal.Waker) needs { std.sys.Clock, terminal.TermWakeSys } {
+    while !std.tasks.scope_cancelled() {
+        std.sys.Clock.sleep(std.time.millis(1000))
+        if inbox.is_closed() { return }
+        let _ = inbox.send(News.Tick)
+        let _ = waker.wake()
+    }
+}
