@@ -100,8 +100,8 @@ Blood’s standard library has every algorithm that `age` needs. It is not audit
 
 | Approach | Good | Bad | Choice |
 | --- | --- | --- | --- |
-| Kubernetes, tested with k3s | One clear interface, and it also fits Rubedo later | Useless for a server with only Docker | Chosen |
-| Docker Compose | Simpler for one server | No preview, no ownership, and nothing for Rubedo | Later |
+| Kubernetes, tested with k3s | One clear interface | Useless for a server with only Docker | Chosen |
+| Docker Compose | Simpler for one server | No preview and no ownership | Later |
 
 ## Agent interface
 
