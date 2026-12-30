@@ -476,4 +476,246 @@ def _():
     need(check_age("blank inside", f"{BEGIN}\n\n\n{END}\n".encode())[0] == 1, "called good")
 
 
+# --- the second check: a first look with files that cannot be opened -----------------------------
+#
+# Written before the new src/round.blood was read. The first look must promise:
+# 1. It never says that the cluster is like the files while a file could not be read. It names every such file.
+# 2. Before the answer, nothing in the cluster changes.
+# 3. An answer counts only for what was shown. When a file can be read later, or another one no longer, it is asked again.
+# 4. What was not shown gets into the cluster only when the owner was told which file is missing in the first look.
+# 5. Losing data and taking over foreign objects still wait on their own, also when the file is opened later.
+# 6. While the first look is open, something waits or a fault says why. When every file can be read, the owner can end it.
+
+OPEN = SPACE + config("open")
+FREE = SITE.replace("site", "open")
+
+
+class Sealed(World):
+    """A pretend server with files for a key that can be put there and taken away."""
+
+    def __init__(self, name):
+        super().__init__(name)
+        with open(os.path.join(ROOT, "tools/age-test.py")) as file:
+            key = next(line for line in file if line.startswith("ANY = ")).split('"')[1]
+        self.keys = os.path.join(self.at, "keys")
+        os.mkdir(self.keys, 0o700)
+        need(self.age("restore", self.keys, key) == "ok\n", "no key was made, so this test shows nothing")
+
+    def age(self, *words):
+        return subprocess.run([AGECHECK, *words], capture_output=True, text=True, timeout=60).stdout
+
+    def seal(self, text):
+        with open(os.path.join(self.at, "plain"), "w") as file:
+            file.write(text)
+        out = self.age("make", self.keys, os.path.join(self.at, "plain"))
+        need(out.startswith(BEGIN), "nothing was encrypted, so this test shows nothing")
+        return out
+
+    def give_key(self):
+        for name in ("recovery-key.pub", "secret-keys"):
+            shutil.copy(os.path.join(self.keys, name), os.path.join(self.data, name + ".new"))
+            os.replace(os.path.join(self.data, name + ".new"), os.path.join(self.data, name))
+
+    def take_key(self):
+        os.remove(os.path.join(self.data, "secret-keys"))
+
+    def go(self, files):
+        head = self.commit(files)
+        follow(self)
+        self.write("cluster.json", fake.access())
+        self.start()
+        self.look()
+        return head
+
+    def look(self):
+        """Two whole rounds later: promises 1 and 6."""
+        self.until(lambda v: v["rounds"] > 0 and (v["waiting"] or v["faults"] or v["apps"]))
+        self.rounds(2)
+        seen = self.view()
+        closed = [f for f in seen["faults"] if f["code"] in ("KEY_MISSING", "SECRET_CANNOT_BE_OPENED")]
+        if any("has not confirmed the first look" in a["why"] for a in seen["apps"]):
+            need(seen["waiting"] or seen["faults"], ("stuck without a reason", seen["apps"]))
+            for x in seen["waiting"]:
+                said = json.dumps(x["does"])
+                need(not closed or "like the files" not in said, said)
+                need(all(f["about"] in said for f in closed), ("a file that cannot be opened is not named", said, closed))
+        return seen
+
+    def answer(self, turn, seen=None):
+        self.wish(approvals=confirmed(self, turn, seen), turns=turn + 5)
+        self.rounds(4)
+
+
+def is_told(seen, path):
+    return any(path in line for x in seen["waiting"] for line in x["does"])
+
+
+@test("closed: with one app open and one closed, only what was shown or named gets into the cluster")
+def _():
+    w = Sealed("p1")
+    try:
+        w.go({"apps/open/a.yaml": OPEN, "apps/site/a.yaml.age": w.seal(config("site"))})
+        seen = w.look()
+        need(fake.get(WEB) is None, "something was made before the answer")
+        w.answer(50)
+        need(value() is None, "a closed file was applied")
+        need(any(f["code"] == "KEY_MISSING" for f in w.view()["faults"]), "the missing key is no longer named after the answer")
+        w.give_key()
+        w.until(lambda v: value() or v["waiting"], 15)
+        w.rounds(2)
+        need(value() is None or is_told(seen, "apps/site/a.yaml.age"), "applied, and the owner was never told about the file")
+        if w.view()["waiting"]:
+            w.answer(60)
+        need(value(FREE) == "one" and value() == "one" and not w.view()["waiting"], ("it does not end", value(FREE), value(), w.view()["faults"]))
+    finally:
+        w.stop()
+
+
+@test("closed: the key comes between preview and answer, and the old answer does not count")
+def _():
+    w = Sealed("p2")
+    try:
+        w.go({"apps/open/a.yaml": OPEN, "apps/site/a.yaml.age": w.seal(config("site"))})
+        old = w.look()
+        w.stop()
+        w.give_key()
+        w.wish(approvals=confirmed(w, 50, old), turns=50)
+        w.start()
+        w.look()
+        need(fake.get(WEB) is None and w.view()["waiting"], ("the old answer counted", sorted(fake.all())[-3:]))
+        need("site" in json.dumps(w.view()["waiting"][0]["does"]), "the opened app is not shown")
+        w.answer(60)
+        need(value() == "one" and value(FREE) == "one", "a new answer does not count")
+    finally:
+        w.stop()
+
+
+@test("closed: the key goes away between preview and answer, and the old answer does not count")
+def _():
+    w = Sealed("p3")
+    try:
+        w.give_key()
+        w.go({"apps/open/a.yaml": OPEN, "apps/site/a.yaml.age": w.seal(config("site"))})
+        old = w.look()
+        w.stop()
+        w.take_key()
+        w.wish(approvals=confirmed(w, 50, old), turns=50)
+        w.start()
+        w.look()
+        need(fake.get(WEB) is None and w.view()["waiting"], "the old answer counted")
+    finally:
+        w.stop()
+
+
+@test("closed: of two closed files only one can be opened later, and that is asked again")
+def _():
+    w = Sealed("p4")
+    try:
+        w.go({"apps/open/a.yaml": OPEN, "apps/site/a.yaml.age": w.seal(config("site")), "apps/lost/a.yaml.age": armor(age_file()).decode()})
+        old = w.look()
+        need(len(old["faults"]) >= 2, old["faults"])
+        w.give_key()
+        w.until(lambda v: not any(f["code"] == "KEY_MISSING" for f in v["faults"]))
+        seen = w.look()
+        need(any(f["code"] == "SECRET_CANNOT_BE_OPENED" for f in seen["faults"]), ("the file for another key is not named", seen["faults"]))
+        w.answer(50, old)
+        need(fake.get(WEB) is None, "the old answer counted")
+        w.answer(60)
+        need(value() == "one" and value(FREE) == "one", ("what can be opened does not go on", w.view()["waiting"]))
+        # A new file in place of the lost one is a later commit.
+        w.commit({"apps/lost/a.yaml.age": w.seal(config("lost"))})
+        w.until(lambda v: value(SITE.replace("site", "lost")))
+        need(value(SITE.replace("site", "lost")) == "one", ("a repaired file does not go on", w.view()["waiting"], w.view()["faults"]))
+    finally:
+        w.stop()
+
+
+@test("closed: a new commit while a file is closed is asked again, also when it changes only the closed file")
+def _():
+    w = Sealed("p5")
+    try:
+        w.go({"apps/site/a.yaml.age": w.seal(SPACE + config("site"))})
+        for turn, files in ((50, {"apps/site/a.yaml.age": w.seal(SPACE + config("site", "two"))}), (60, {"apps/open/a.yaml": OPEN})):
+            old = w.look()
+            head = w.commit(files)
+            w.until(lambda v: v["progress"]["running"] == head)
+            w.answer(turn, old)
+            w.look()
+            need(fake.get(WEB) is None and w.view()["waiting"], ("the answer for the older commit counted", turn))
+            w.give_key()
+            w.rounds(3)
+            need(fake.get(WEB) is None and w.view()["waiting"], ("the older answer counted once the key was there", turn))
+            w.take_key()
+            w.rounds(3)
+    finally:
+        w.stop()
+
+
+@test("closed: everything closed, then everything open and equal, and the owner can end it")
+def _():
+    w = Sealed("p6")
+    try:
+        w.give_key()
+        w.go({"apps/site/a.yaml.age": w.seal(SPACE + config("site"))})
+        w.answer(10)
+        need(value() == "one", "the first look cannot be confirmed")
+        w.take_key()
+        follow(w)
+        w.until(lambda v: any(f["code"] == "KEY_MISSING" for f in v["faults"]))
+        old = w.look()
+        w.give_key()
+        w.until(lambda v: not v["faults"])
+        seen = w.look()
+        need(seen["waiting"], ("nothing to confirm", seen["apps"]))
+        w.answer(50, old)
+        need(w.view()["waiting"], "the answer about the closed file ended the look at the open one")
+        w.answer(60)
+        need(not w.view()["waiting"] and not waiting_apps(w), ("it does not end", w.view()["waiting"], w.view()["apps"]))
+        need(json.loads(w.command("status", "--json").stdout)["healthy"], w.command("status", "--json").stdout)
+        w.works(w.commit({"apps/site/a.yaml.age": w.seal(SPACE + config("site", "two"))}))
+        need(value() == "two", "after the first look, a merge is not enough")
+    finally:
+        w.stop()
+
+
+@test("closed: a file opened after the first look does not take over a foreign object without a question")
+def _():
+    w = Sealed("p7")
+    try:
+        fake.put(WEB, {"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": "web"}})
+        fake.put(SITE, {"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "site", "namespace": "web"}, "data": {"a": "of somebody else"}})
+        w.go({"apps/site/a.yaml.age": w.seal(config("site"))})
+        w.answer(50)
+        w.give_key()
+        w.until(lambda v: not v["faults"] and v["waiting"], 15)
+        w.look()
+        need(value() == "of somebody else" and w.view()["waiting"], ("taken over without a question", value(), w.view()["waiting"]))
+    finally:
+        w.stop()
+
+
+@test("closed: a file opened after the first look does not delete stored data without a question")
+def _():
+    w = Sealed("p8")
+    claim = "/api/v1/namespaces/web/persistentvolumeclaims/files"
+    try:
+        w.give_key()
+        w.go({"apps/open/a.yaml": OPEN, "apps/site/a.yaml.age": w.seal(config("site") + CLAIM)})
+        w.answer(10)
+        need(fake.get(claim), "the claim was not made, so this test shows nothing")
+        w.take_key()
+        w.commit({"apps/site/a.yaml.age": w.seal(config("site"))})
+        follow(w)
+        w.until(lambda v: any(f["code"] == "KEY_MISSING" for f in v["faults"]))
+        w.look()
+        w.answer(50)
+        need(fake.get(claim), "deleted while the file was closed")
+        w.give_key()
+        w.until(lambda v: not v["faults"] and v["waiting"], 15)
+        w.look()
+        need(fake.get(claim) and "files" in json.dumps(w.view()["waiting"]), ("deleted without a question", w.view()["waiting"]))
+    finally:
+        w.stop()
+
+
 exec(compile(RUN.split("\n", 1)[1], "review-step-7-9.py, the end", "exec"))
