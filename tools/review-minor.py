@@ -448,7 +448,8 @@ def _():
 def _():
     part, place = full_part("n4-part"), made("n4-place")
     # `sync` stands between the two copies. This one marks what is on the disk then.
-    done = step_in(work, place, part, "sync() { printf marked > data/source.json; }; ")
+    # Corrected in the second check: only the first time, because the repaired step calls it once more at the end.
+    done = step_in(work, place, part, "sync() { [ -e marked ] || printf marked > data/source.json; : > marked; }; ")
     with open(place + "/data/source.json") as file:
         text = file.read()
     need(done.returncode == 0 and text == "marked", ("written a second time", done.returncode, text))
@@ -635,16 +636,18 @@ def _():
     w = Sealed("p5")
     try:
         w.go({"apps/site/a.yaml.age": w.seal(SPACE + config("site"))})
-        for turn, files in ((50, {"apps/site/a.yaml.age": w.seal(SPACE + config("site", "two"))}), (60, {"apps/open/a.yaml": OPEN})):
+        for turn, files in ((50, {"apps/site/a.yaml.age": w.seal(SPACE + config("site", "two"))}), (60, {"apps/open/a.yaml": config("open")})):
+            # Corrected: at first both apps had the same namespace, so the commit was not valid once the key was there.
             old = w.look()
             head = w.commit(files)
             w.until(lambda v: v["progress"]["running"] == head)
             w.answer(turn, old)
             w.look()
-            need(fake.get(WEB) is None and w.view()["waiting"], ("the answer for the older commit counted", turn))
+            # Corrected after reading: with no difference to show, nothing waits here, and a fault says why.
+            need(fake.get(WEB) is None and (w.view()["waiting"] or w.view()["faults"]), ("the answer for the older commit counted", turn))
             w.give_key()
             w.rounds(3)
-            need(fake.get(WEB) is None and w.view()["waiting"], ("the older answer counted once the key was there", turn))
+            need(fake.get(WEB) is None and w.view()["waiting"], ("the older answer counted once the key was there", turn, fake.get(WEB), w.view()["waiting"], w.view()["faults"]))
             w.take_key()
             w.rounds(3)
     finally:
@@ -716,6 +719,34 @@ def _():
         need(fake.get(claim) and "files" in json.dumps(w.view()["waiting"]), ("deleted without a question", w.view()["waiting"]))
     finally:
         w.stop()
+
+
+# --- added to the second check after reading the code --------------------------------------------
+
+@test("late: the first look also tells about a plain file that stays out because its app has a closed one")
+def _():
+    w = Sealed("q1")
+    try:
+        w.go({"apps/open/a.yaml": OPEN, "apps/site/plain.yaml": config("plain"), "apps/site/a.yaml.age": w.seal(config("site"))})
+        said = json.dumps(w.look()["waiting"][0]["does"])
+        w.answer(50)
+        need(value(SITE.replace("site", "plain")) is None, "a part of the app was applied")
+        w.give_key()
+        w.until(lambda v: value(), 15)
+        w.rounds(2)
+        need(value(SITE.replace("site", "plain")) is None or "plain" in said or "app site" in said, ("applied, and the first look said only", said))
+    finally:
+        w.stop()
+
+
+@test("late: a backup that breaks off while its note is copied fails, and the note is empty")
+def _():
+    part, place = full_part("q2-part"), made("q2-place")
+    done = step_in(work, place, part, "sync() { ulimit -c 0; ulimit -f 0; }; cp() { command cp --reflink=never \"$@\"; }; ")
+    note = place + "/rosarium-backup.json"
+    need(done.returncode != 0 and files_in(place + "/data") == files_in(part + "/data"), (done.returncode, files_in(place)))
+    # `restore` refuses a note that is no JSON.
+    need(not os.path.exists(note) or os.path.getsize(note) == 0, os.path.getsize(note))
 
 
 exec(compile(RUN.split("\n", 1)[1], "review-step-7-9.py, the end", "exec"))
