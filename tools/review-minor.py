@@ -373,6 +373,43 @@ def _():
         w.stop()
 
 
+@test("added: the first look names an app that cannot be opened, and asks again when it can")
+def _():
+    # Not by the reviewer: added with the repair of finding 1.
+    w = World("n1b")
+    try:
+        # A key from the documents of `age`, as in tools/age-test.py. It protects nothing.
+        with open(os.path.join(ROOT, "tools/age-test.py")) as file:
+            key = next(line for line in file if line.startswith("ANY = ")).split('"')[1]
+        keys, plain = os.path.join(w.at, "keys"), os.path.join(w.at, "plain")
+        os.mkdir(keys, 0o700)
+        with open(plain, "w") as file:
+            file.write(SPACE + config("site"))
+        age = lambda *words: subprocess.run([AGECHECK, *words], capture_output=True, text=True, timeout=60).stdout
+        need(age("restore", keys, key) == "ok\n", "no key was made, so this test shows nothing")
+        sealed = age("make", keys, plain)
+        need(sealed.startswith(BEGIN), "nothing was encrypted, so this test shows nothing")
+        w.commit({"apps/site/all.yaml.age": sealed, "apps/other/a.yaml": SPACE.replace("name: web", "name: other")})
+        follow(w)
+        w.write("cluster.json", fake.access())
+        w.start()
+        w.until(lambda v: v["waiting"] and v["faults"])
+        old = w.view()["waiting"][0]
+        need(any("cannot show" in line and "apps/site/all.yaml.age" in line for line in old["does"]), old["does"])
+        for name in ("secret-keys", "recovery-key.pub"):
+            shutil.copy(os.path.join(keys, name), os.path.join(w.data, name + ".new"))
+            os.replace(os.path.join(w.data, name + ".new"), os.path.join(w.data, name))
+        w.until(lambda v: v["waiting"] and not v["faults"], 15)
+        new = w.view()["waiting"][0]
+        need((old["number"], old["hash"]) != (new["number"], new["hash"]) and not any("cannot show" in line for line in new["does"]), (old, new))
+        # The answer to the old question must not count for the new one.
+        w.wish(approvals=[{"commit": old["commit"], "hash": old["hash"], "prints": old["prints"], "turn": 50}], turns=50)
+        w.rounds(3)
+        need(w.view()["waiting"] and value() is None, ("applied without a question", value()))
+    finally:
+        w.stop()
+
+
 @test("late: the preview of an empty first look gets another number with another commit")
 def _():
     w, head, yes = world("n2")
@@ -399,9 +436,11 @@ def step_in(folder, place, part, before=""):
 def _():
     around, part = made("n3"), full_part("n3-part")
     os.mkdir(around + "/there", 0o700)
+    # Corrected after the repair: the second name was the same folder again, and no longer empty.
+    os.mkdir(around + "/here", 0o700)
     os.mkdir(around + "/sub")
     os.mkdir(around + "/sub/there", 0o700)
-    done = [(place, step_in(around, place, part).returncode) for place in (os.path.join(around, "there"), "./there", "sub/there")]
+    done = [(place, step_in(around, place, part).returncode) for place in (os.path.join(around, "there"), "./here", "sub/there")]
     need(all(code == 0 for _, code in done), done)
 
 
@@ -425,9 +464,10 @@ def _():
     with open(part + "/data/owned.json", "w") as file:
         file.write("x" * 100_000)
     # After `sync`, a program that writes more than 4 blocks is killed, as by a power loss.
-    done = step_in(work, place, part, "sync() { ulimit -c 0; ulimit -f 4; }; ")
+    done = step_in(work, place, part, "sync() { ulimit -c 0; ulimit -f 4; }; cp() { command cp --reflink=never \"$@\"; }; ")
     size = os.path.getsize(place + "/data/owned.json")
-    need(done.returncode != 0, "it did not break off, so this test shows nothing")
+    # Changed after the repair: the second copy is only the small note, so it can finish. The old step broke off here.
+    need(done.returncode != 0 or size == 100_000, ("it says that all is copied, and owned.json has", size, "of 100000 bytes"))
     need(not os.path.exists(place + "/rosarium-backup.json") or size == 100_000, ("the note is there, and owned.json has", size, "of 100000 bytes"))
 
 

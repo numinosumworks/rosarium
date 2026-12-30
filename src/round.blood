@@ -130,13 +130,16 @@ fn change_line(c: Change) -> str {
     "$does ${name_of(c.id)}${if c.action == .Take && c.by != "" { ", which ${c.by} manages," } else { "" }}$more"
 }
 
-priv fn waiting_of(mut p: Progress, why: str, r: Ready, changes: Vec<Change>) -> Waiting {
+/// `says` is what the owner reads besides the changes. With other words or another commit, it is another question.
+priv fn waiting_of(mut p: Progress, why: str, r: Ready, changes: Vec<Change>, says: Vec<str>) -> Waiting {
     let prints = changes.map({ c => print_of(r, c) })
-    let hash = sha256_hex(std.bytes.of_str("$why ${std.text.join(prints, " ")}"))
+    let hash = sha256_hex(std.bytes.of_str("$why ${r.commit} ${std.text.join(prints, " ")} ${std.text.join(says, " ")}"))
+    let does = changes.map({ c => change_line(c) })
+    for s in says { does.push(s.clone()) }
     let loses: Vec<str> = []
     // A claim is also in the list of its namespace.
     for c in changes { for l in c.loses { if !loses.contains(l) { loses.push(l.clone()) } } }
-    Waiting { number: number_for(mut p, hash), why: why.clone(), commit: r.commit.clone(), does: changes.map({ c => change_line(c) }), loses, hash, prints }
+    Waiting { number: number_for(mut p, hash), why: why.clone(), commit: r.commit.clone(), does, loses, hash, prints }
 }
 
 /// Sorts out what waits. The rest is returned with whether the owner had to confirm it.
@@ -150,14 +153,13 @@ priv fn sort_waiting(mut p: Progress, w: Wishes, r: Ready, mut view: View) -> Ve
     for a in w.approvals { for x in a.prints { if p.used.contains("${a.turn} $x") || !prints.contains(x) { used.push("${a.turn} $x") } } }
     p.used = used
     if !p.started {
-        // Without apps there is nothing to look at yet.
-        if r.targets.is_empty() && r.found.changes.is_empty() { return [] }
-        let first = waiting_of(mut p, "this is the first look at the repository", r, r.found.changes)
-        if first.prints.is_empty() {
-            // An answer without changes would count as one about the history.
-            first.does = ["changes nothing now, because the cluster is like the files. Later commits are then applied by themselves"]
-            first.prints = ["nothing is different"]
-        }
+        // Without apps there is nothing to look at yet. Files that cannot be read may hold anything.
+        if r.found.changes.is_empty() && (r.targets.is_empty() || !r.closed.is_empty()) { return [] }
+        let says: Vec<str> = r.closed.map({ f => "cannot show what ${f.about} changes, because it cannot be read now. When it can, that is applied without this question" })
+        if r.found.changes.is_empty() { says.push("changes nothing now, because the cluster is like the files. Later commits are then applied by themselves") }
+        let first = waiting_of(mut p, "this is the first look at the repository", r, r.found.changes, says)
+        // An answer without changes would count as one about the history.
+        if first.prints.is_empty() { first.prints = ["nothing is different"] }
         if !w.approvals.any({ a => a.commit == commit && a.hash == first.hash && !p.used.contains("${a.turn} ${a.hash}") }) {
             view.waiting.push(first)
             return []
@@ -177,7 +179,7 @@ priv fn sort_waiting(mut p: Progress, w: Wishes, r: Ready, mut view: View) -> Ve
         groups.insert(why, all)
     }
     p.waited = still
-    for why in groups.keys_view() { view.waiting.push(waiting_of(mut p, why, r, groups.lookup(why) ?? [])) }
+    for why in groups.keys_view() { view.waiting.push(waiting_of(mut p, why, r, groups.lookup(why) ?? [], [])) }
     free
 }
 

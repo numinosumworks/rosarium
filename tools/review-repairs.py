@@ -418,6 +418,9 @@ def part_of(name):
     os.makedirs(part + "/data")
     with open(part + "/data/source.json", "w") as file:
         file.write("from Rosarium")
+    # Added later: the product always makes the note, and now copies it by its name.
+    with open(part + "/rosarium-backup.json", "w") as file:
+        file.write("{}")
     return part
 
 

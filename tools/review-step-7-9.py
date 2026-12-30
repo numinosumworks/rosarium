@@ -997,6 +997,9 @@ def _():
     os.makedirs(part + "/data")
     with open(part + "/data/source.json", "w") as file:
         file.write("from Rosarium")
+    # Added later: the product always makes the note, and now copies it by its name.
+    with open(part + "/rosarium-backup.json", "w") as file:
+        file.write("{}")
 
     def hand_over(place):
         return subprocess.run(["sh", "-c", step, "sh", place, part], env={"PATH": gnu}, capture_output=True, text=True)

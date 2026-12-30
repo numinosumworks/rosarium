@@ -13,9 +13,10 @@ const BACKUP_PART: str = "/var/lib/rosarium-backup.part"
 /// Copies the finished backup `$2` into the new folder `$1`. Whoever owns the folder around it can put
 /// something else there meanwhile. After `cd` that no longer matters, and the folder must be the one
 /// that root just made: no link, in the same folder, private, and empty. A shared folder of a group
-/// gives new folders one more bit, which is a 2 in front. The note about the backup comes last, so
-/// that a backup that was cut off has none.
-const HAND_OVER: str = r#"up="$(stat -L -c %d:%i -- "$(dirname -- "$1")")" && cd -P -- "$1" && [ "$(stat -c %d:%i ..)" = "$up" ] && [ "$(stat -c %d:%i -- "$1")" = "$(stat -c %d:%i .)" ] && [ "$(stat -c %u:%a . | sed s/:2/:/)" = 0:700 ] && [ -z "$(ls -A .)" ] && cp -a -- "$2/data" . && sync && cp -a -- "$2/." ."#
+/// gives new folders one more bit, which is a 2 in front. The note about the backup comes last, when
+/// the rest is on the disk, so that a backup that was cut off has none. `sync -f` waits for this one
+/// file system, not for every disk of the server.
+const HAND_OVER: str = r#"up="$(stat -L -c %d:%i -- "$(dirname -- "$1")")" && cd -P -- "$1" && [ "$(stat -c %d:%i ..)" = "$up" ] && [ "$(stat -c %d:%i -- "../${1##*/}")" = "$(stat -c %d:%i .)" ] && [ "$(stat -c %u:%a . | sed s/:2/:/)" = 0:700 ] && [ -z "$(ls -A .)" ] && cp -a -- "$2/data" . && sync -f . && cp -a -- "$2/rosarium-backup.json" . && sync -f ."#
 
 /// What a backup says about itself.
 @derive(std.Json)

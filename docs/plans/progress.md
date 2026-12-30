@@ -75,6 +75,7 @@ One thing to know: `.claude/settings.json` refuses `git push` to `main` with pat
 | 3 to 6 | [review-step-3-6.md](review-step-3-6.md), by another agent that did not write the code | 10, and 6 minor ones | All repaired. The 84 tests of the review pass, and one was added for a mistake in a repair. Workflow `review`: `python3 tools/review-step-3-6.py target/follow target/rosarium target/agecheck` |
 | 7 to 9 | [review-step-7-9.md](review-step-7-9.md), by a third agent that did not write the code | 3, and 4 minor ones | Repaired, except minor finding 4, see below. All 16 serious faults of the earlier reviews are repaired, the report says. The 35 tests of the review pass. Workflow `review`: `python3 tools/review-step-7-9.py target/rosarium target/follow target/agecheck` |
 | The repairs of 7 to 9 | [review-repairs.md](review-repairs.md), by a fourth agent that wrote neither the code nor the review | **None**, and 10 minor ones | 8 of the minor ones are repaired. Workflow `review`: `python3 tools/review-repairs.py target/rosarium target/follow target/agecheck` |
+| The repairs of those 8 | [review-minor.md](review-minor.md), by a fifth agent, on 30 December | 1, new in these repairs, and 5 minor ones | All repaired. Workflow `review`: `python3 tools/review-minor.py target/rosarium target/follow target/agecheck` |
 
 What changed after the review of steps 7 to 9:
 
@@ -85,13 +86,21 @@ What changed after the review of steps 7 to 9:
 - A full disk before an upgrade no longer leaves a wrong version for `rollback`, and a temporary file that disappears no longer stops a backup.
 - Finding 4 stays: after an upgrade that was cut off, `rollback` keeps the data as the new version left it. The good copy stays in `/var/lib/rosarium-before-TIME`. This matters only when a later version changes the form of its data.
 
-What changed after the check of these repairs, which no other agent looked at again:
+What changed after the check of these repairs:
 
 - The first look also waits when nothing is different, so the owner can always end it.
 - `backup` works in a shared folder of a group, goes into no other folder, and writes its note last, so a backup that was cut off is refused. Its working folder goes away with `uninstall`.
 - The preview of `restore` names a recovery key that comes from the backup.
 - `doctor --check-files` finds more kinds of broken `.age` files, and refuses very large ones without reading them.
 - Two stay: two backups that root starts at the same moment can disturb each other, and a power loss between two steps of an upgrade can make the first `rollback` offer the version that runs already. A second one works.
+
+What changed after the check of those 8 repairs, on 30 December, which no other agent looked at again:
+
+- The serious fault: when no app could be opened, for example because the recovery key was not there yet, the first look said that the cluster is like the files. The answer to it then let everything through later. Now nothing can be confirmed until at least one difference can be shown or every file can be read. When only some apps cannot be opened, the first look names their files, and asks again once they can be read.
+- A first look without differences gets a new number with every commit.
+- `backup` works with a folder such as `.` again. The note is copied only when everything else is on the disk, and only the disk of the backup is waited for.
+- `doctor --check-files` finds an `.age` file that lost everything after its beginning, or has only empty lines in it.
+- Three tests of the reviews were changed, each with a note in the file. Two made a backup without the note that the product always writes. One used the same folder twice. The test for a copy that breaks off now also accepts one that finishes, if every file is whole. It still fails with the old step.
 
 What changed after the review of steps 3 to 6:
 

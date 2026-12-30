@@ -72,10 +72,17 @@ priv fn look_at_file(root: str, path: str, mut faults: Vec<Fault>, mut objects: 
     }
 }
 
-/// Whether an encrypted file has its beginning and its end. Only the server can open it.
+/// Whether an encrypted file has its beginning and its end. Only the server can open it. In the binary
+/// form, the beginning ends with `--- `, 43 characters and a line end. At least 32 bytes follow.
 priv fn is_whole_age(data: Vec<u8>) -> bool {
-    let text = std.text.from_utf8_lossy(data).trim().clone()
-    text.starts_with("age-encryption.org/v1\n") && text.contains("\n--- ") || text.starts_with(ARMOR_BEGIN) && text.ends_with("-----END AGE ENCRYPTED FILE-----") && text.lines().len() > 2
+    let raw = std.text.from_utf8_lossy(data)
+    if raw.starts_with("age-encryption.org/v1\n") {
+        // Everything before this place is plain text, so it is the same place in the bytes.
+        let at = raw.find("\n--- ") catch { NotFound { .. } => return false }
+        return data.len() >= at + 81 && data[at + 48] == 10
+    }
+    let text = raw.trim().clone()
+    text.starts_with(ARMOR_BEGIN) && text.ends_with("-----END AGE ENCRYPTED FILE-----") && text.lines().filter({ l => !l.trim().is_empty() }).len() > 2
 }
 
 /// Files that belong to another tool, before they are read as objects.
