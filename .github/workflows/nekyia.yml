@@ -27,7 +27,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: numinosumworks/nekyia
-          ref: 3031ece3ecfb872b40ecd4bb6be3d39241fcd77e
+          ref: 19477c4cef90d51299fdcbcac3d5aa71d43efcb6
           path: target/nekyia-source
           persist-credentials: false
       - uses: ./.github/actions/blood
