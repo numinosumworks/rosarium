@@ -102,6 +102,8 @@ What changed after the check of those 8 repairs, on 30 December, which no other 
 - `doctor --check-files` finds an `.age` file that lost everything after its beginning, or has only empty lines in it.
 - Three tests of the reviews were changed, each with a note in the file. Two made a backup without the note that the product always writes. One used the same folder twice. The test for a copy that breaks off now also accepts one that finishes, if every file is whole. It still fails with the old step.
 
+The workflow `install` failed once, at `c5189af`, on x86-64 beside k3s: the list of all mounts in `/etc/mtab` had changed. That was before Rosarium was installed, so another program did it. Beside k3s, the test now compares only the mounts that name Rosarium, and prints the others. On the clean machines it still compares the whole list.
+
 What changed after the review of steps 3 to 6:
 
 - What a change loses is now decided from the whole object in the cluster and the cluster's own preview, before anything is hidden or cut off. Four of the serious faults had this one cause: a set in an encrypted file, a change behind 40 others, a setting that only the cluster knows, and a take-over.

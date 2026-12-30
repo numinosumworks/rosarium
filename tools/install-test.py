@@ -28,6 +28,7 @@ import real_cluster  # noqa: E402
 RELEASES = os.path.abspath(sys.argv[1])
 K3S = "--k3s" in sys.argv
 BUSY = "--busy" in sys.argv
+MOUNTS = []
 UNIT, PROGRAM, DATA = "/etc/systemd/system/rosarium.service", "/usr/local/bin/rosarium", "/var/lib/rosarium"
 SSH_PORT = 18722
 failed = []
@@ -107,6 +108,11 @@ def machine():
                     else:
                         # The lists of users have copies that end in a dash, with the state before.
                         inside = open(path, "rb").read() if not path.endswith("-") and state.st_size < 1000000 else ""
+                    if BUSY and path == "/etc/mtab":
+                        # The kernel's list of mounts. Beside other programs it changes at any time, so only what names
+                        # Rosarium counts there. The others are printed below. On a clean machine, all of it counts.
+                        MOUNTS.append(set(inside.decode().splitlines()))
+                        inside = sorted(line for line in MOUNTS[-1] if "rosarium" in line)
                     if not BUSY or top in ("/etc", "/usr/local") or "rosarium" in path:
                         found[path] = (state.st_mode, state.st_uid, inside)
                 except OSError:
@@ -115,6 +121,8 @@ def machine():
 
 
 def differences(before, after):
+    for line in sorted(MOUNTS[0] ^ MOUNTS[-1]) if MOUNTS else []:
+        print("      another mount came or went: " + line, flush=True)
     return sorted([p for p in set(after) ^ set(before)] + [p for p in after if p in before and after[p] != before[p]])
 
 
