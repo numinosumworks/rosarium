@@ -1,6 +1,6 @@
 # 0006. X25519 keys for now, and post-quantum keys as soon as Blood can
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-29
 
 ## Context

@@ -46,9 +46,9 @@ The list from [the design](../design.md). A box is ticked only after the command
 
 | Choice | Why |
 |---|---|
-| The work follows the assignment from the open pull request #5, and this branch starts from its commit `41c9db4` | The file was not on `main` when the work started, but the owner's message named it and said that it holds the owner's decisions. **Pull request #5 is still the owner's to merge** |
-| X25519 keys, although `age` 1.4 calls them legacy | The assignment decided it, and Blood has no ML-KEM. **The owner should read [proposed decision 0006](../adr/0006-x25519-keys-for-now.md)** |
-| Rule L8 is followed as it is in the owner's pull request #7 of the `.github` repository, commit `9f8e13a` | The owner said during the work that it is approved, but it was not on `main` yet. **Pull request #7 is still the owner's to merge** |
+| The work follows the assignment from pull request #5, and this branch starts from its commit `41c9db4` | The file was not on `main` when the work started, but the owner's message named it and said that it holds the owner's decisions. The owner merged it on 30 December |
+| X25519 keys, although `age` 1.4 calls them legacy | The assignment decided it, and Blood has no ML-KEM. The owner accepted [decision 0006](../adr/0006-x25519-keys-for-now.md) on 30 December |
+| Rule L8 is followed as it is in the owner's pull request #7 of the `.github` repository, commit `9f8e13a` | The owner said during the work that it is approved, but it was not on `main` yet. It was merged on 29 December. A later change, pull request #8, allows a second own file for k3s, and Rosarium needs nothing for it |
 | What happens to a field that a file names and another program changes, see [proposed decision 0007](../adr/0007-which-fields-are-rosariums.md) | The agreement and the design say different things about it |
 | `tools/__pycache__/fake_cluster.cpython-315.pyc` stays in the repository | I committed it by mistake. A safety hook on the Mac refused `git rm --cached` twice, so I stopped trying. **The owner can remove it.** It has no effect |
 | Apps are the folders `apps/NAME/` of the repository | The design names no layout, and an app needs a name to go back on its own |
