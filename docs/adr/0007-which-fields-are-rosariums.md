@@ -1,6 +1,6 @@
 # 0007. A field that a file names is Rosarium's, and any other field is not
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-29
 
 ## Context
