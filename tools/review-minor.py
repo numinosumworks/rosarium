@@ -264,9 +264,13 @@ def made(name, mode=0o700):
 
 
 def full_part(name):
+    """As the product makes it: private, with the note and the folder `data`, which holds everything else.
+
+    Corrected after reading: at first it was open to all and had files next to `data`, which the product never makes.
+    """
     part = part_of(name)
-    os.makedirs(part + "/logs")
-    for path in ("logs/a.log", "zz-last", ".hidden", "rosarium-backup.json"):
+    os.chmod(part, 0o700)
+    for path in ("data/a.log", "data/zz-last", "data/.hidden", "rosarium-backup.json"):
         with open(os.path.join(part, path), "w") as file:
             file.write(path)
     return part
@@ -288,7 +292,7 @@ def _():
 
 @test("backup: a copy that breaks off fails and has no note")
 def _():
-    for broken in ("data/source.json", "logs/a.log", "zz-last", ".hidden"):
+    for broken in ("data/source.json", "data/a.log", "data/zz-last", "data/.hidden"):
         name = "h2-" + broken.replace("/", "-")
         part, place = full_part(name + "-part"), made(name)
         os.chmod(os.path.join(part, broken), 0)
@@ -308,13 +312,15 @@ def _():
     need(not os.path.exists("owned"), "a name was run as a command")
 
 
-@test("backup: a link, also with a slash or a point after it, does not lead into another private folder")
+@test("backup: a link does not lead into another private folder, also when the folder around it is a link")
 def _():
     part, other = full_part("h4-part"), made("h4-other")
+    # Corrected after reading: at first it also tried names that end with a slash. The product makes the name, and it ends with a Z.
     os.symlink(other, os.path.join(work, "h4-link"))
-    for end in ("", "/", "/.", "//"):
-        hand_over(os.path.join(work, "h4-link") + end, part)
-        need(not os.listdir(other), ("written through the link", end, os.listdir(other)))
+    os.symlink(work, os.path.join(work, "h4-around"))
+    for place in ("h4-link", "h4-around/h4-link"):
+        done = hand_over(os.path.join(work, place), part)
+        need(done.returncode != 0 and not os.listdir(other), ("written through the link", place, os.listdir(other)))
 
 
 @test("backup: a folder that has something in it, or that others can enter, gets nothing")
@@ -326,6 +332,108 @@ def _():
             open(os.path.join(place, inside), "w").close()
         done = hand_over(place, part)
         need(done.returncode != 0 and files_in(place) == ([inside] if inside else []), (name, done.returncode, files_in(place)))
+
+
+# --- added after reading the code ----------------------------------------------------------------
+
+@test("late: the first look does not say that the cluster is like the files when an app cannot be opened")
+def _():
+    w = World("n1")
+    try:
+        # A key from the documents of `age`, as in tools/age-test.py. It protects nothing.
+        with open(os.path.join(ROOT, "tools/age-test.py")) as file:
+            key = next(line for line in file if line.startswith("ANY = ")).split('"')[1]
+        keys, plain = os.path.join(w.at, "keys"), os.path.join(w.at, "plain")
+        os.mkdir(keys, 0o700)
+        with open(plain, "w") as file:
+            file.write(SPACE + config("site"))
+        age = lambda *words: subprocess.run([AGECHECK, *words], capture_output=True, text=True, timeout=60).stdout
+        need(age("restore", keys, key) == "ok\n", "no key was made, so this test shows nothing")
+        sealed = age("make", keys, plain)
+        need(sealed.startswith(BEGIN), "nothing was encrypted, so this test shows nothing")
+        w.commit({"apps/site/all.yaml.age": sealed})
+        follow(w)
+        w.write("cluster.json", fake.access())
+        w.start()
+        w.until(lambda v: v["waiting"] or v["faults"])
+        w.rounds(2)
+        seen = w.view()
+        if not seen["waiting"]:
+            return
+        said = json.dumps(seen["waiting"][0]["does"])
+        w.wish(approvals=confirmed(w, 50), turns=50)
+        w.rounds(3)
+        # What `recovery-key --restore` writes.
+        for name in ("secret-keys", "recovery-key.pub"):
+            shutil.copy(os.path.join(keys, name), os.path.join(w.data, name + ".new"))
+            os.replace(os.path.join(w.data, name + ".new"), os.path.join(w.data, name))
+        w.until(lambda v: value(), 15)
+        need("like the files" not in said, ("said", said, "faults", [f["code"] for f in seen["faults"]], "after the key came, without another question, the cluster got", value()))
+    finally:
+        w.stop()
+
+
+@test("late: the preview of an empty first look gets another number with another commit")
+def _():
+    w, head, yes = world("n2")
+    try:
+        old = same_again(w, follow)[0]
+        second = w.commit({"README.md": "x"})
+        w.until(lambda v: v["waiting"] and v["waiting"][0]["commit"] == second)
+        new = w.view()["waiting"][0]
+        need(new["commit"] == second, "the new commit is not shown")
+        # `confirm` compares the number, the hash and the lines, and nothing else.
+        need((old["number"], old["hash"]) != (new["number"], new["hash"]), ("the same number and hash for two commits", old["number"], old["commit"][:7], new["commit"][:7]))
+    finally:
+        w.stop()
+
+
+def step_in(folder, place, part, before=""):
+    """As hand_over, but started in `folder`, and with `before` in front of the step."""
+    step = next(line for line in open(os.path.join(ROOT, "src/backup.blood")) if line.startswith("const HAND_OVER")).split('r#"')[1].rsplit('"#', 1)[0].replace("= 0:700", f"= {os.getuid()}:700")
+    gnu = "/opt/homebrew/opt/coreutils/libexec/gnubin:" + os.environ["PATH"]
+    return subprocess.run(["bash", "-c", before + step, "sh", place, part], cwd=folder, env={"PATH": gnu}, capture_output=True, text=True)
+
+
+@test("late: a backup works with a folder that is given from where the owner is, such as `backup .`")
+def _():
+    around, part = made("n3"), full_part("n3-part")
+    os.mkdir(around + "/there", 0o700)
+    os.mkdir(around + "/sub")
+    os.mkdir(around + "/sub/there", 0o700)
+    done = [(place, step_in(around, place, part).returncode) for place in (os.path.join(around, "there"), "./there", "sub/there")]
+    need(all(code == 0 for _, code in done), done)
+
+
+@test("late: the second copy of a backup leaves alone what the first one wrote to the disk")
+def _():
+    part, place = full_part("n4-part"), made("n4-place")
+    # `sync` stands between the two copies. This one marks what is on the disk then.
+    done = step_in(work, place, part, "sync() { printf marked > data/source.json; }; ")
+    with open(place + "/data/source.json") as file:
+        text = file.read()
+    need(done.returncode == 0 and text == "marked", ("written a second time", done.returncode, text))
+
+
+@test("late: a backup that breaks off during the second copy has no note, or has all files")
+def _():
+    # The note is made first here, so that cp takes it first. The product makes it last, and the file system decides about the order.
+    part, place = made("n5-part"), made("n5-place")
+    with open(part + "/rosarium-backup.json", "w") as file:
+        file.write("{}")
+    os.mkdir(part + "/data")
+    with open(part + "/data/owned.json", "w") as file:
+        file.write("x" * 100_000)
+    # After `sync`, a program that writes more than 4 blocks is killed, as by a power loss.
+    done = step_in(work, place, part, "sync() { ulimit -c 0; ulimit -f 4; }; ")
+    size = os.path.getsize(place + "/data/owned.json")
+    need(done.returncode != 0, "it did not break off, so this test shows nothing")
+    need(not os.path.exists(place + "/rosarium-backup.json") or size == 100_000, ("the note is there, and owned.json has", size, "of 100000 bytes"))
+
+
+@test("late: an encrypted file in the text form with only empty lines inside is named")
+def _():
+    need(check_age("blank inside", f"{BEGIN}\n\n\n{END}\n".encode())[0] == 1, "called good")
 
 
 exec(compile(RUN.split("\n", 1)[1], "review-step-7-9.py, the end", "exec"))
