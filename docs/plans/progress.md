@@ -22,7 +22,7 @@ Read [the assignment](first-version.md) first, then continue from "Next".
 
 ## Testing and when it is done
 
-The list from [the design](../design.md). A box is ticked only after the command ran and passed. The results are from GitHub's machines at commit `4749a3c`, where all eleven workflows passed, unless a line says something else. The commits after it change only documents. The same commands run again for every newer commit.
+The list from [the design](../design.md). A box is ticked only after the command ran and passed. The results are from GitHub's machines at commit `4749a3c`, where all eleven workflows passed, unless a line says something else. The commits of 30 December repair what the last review found. The same commands run again for every newer commit, and pull request #6 shows their result.
 
 | | Point | Command that proves it | Last result |
 |---|---|---|---|
@@ -75,7 +75,7 @@ One thing to know: `.claude/settings.json` refuses `git push` to `main` with pat
 | 3 to 6 | [review-step-3-6.md](review-step-3-6.md), by another agent that did not write the code | 10, and 6 minor ones | All repaired. The 84 tests of the review pass, and one was added for a mistake in a repair. Workflow `review`: `python3 tools/review-step-3-6.py target/follow target/rosarium target/agecheck` |
 | 7 to 9 | [review-step-7-9.md](review-step-7-9.md), by a third agent that did not write the code | 3, and 4 minor ones | Repaired, except minor finding 4, see below. All 16 serious faults of the earlier reviews are repaired, the report says. The 35 tests of the review pass. Workflow `review`: `python3 tools/review-step-7-9.py target/rosarium target/follow target/agecheck` |
 | The repairs of 7 to 9 | [review-repairs.md](review-repairs.md), by a fourth agent that wrote neither the code nor the review | **None**, and 10 minor ones | 8 of the minor ones are repaired. Workflow `review`: `python3 tools/review-repairs.py target/rosarium target/follow target/agecheck` |
-| The repairs of those 8 | [review-minor.md](review-minor.md), by a fifth agent, on 30 December | 1, new in these repairs, and 5 minor ones | All repaired. Workflow `review`: `python3 tools/review-minor.py target/rosarium target/follow target/agecheck` |
+| The repairs of those 8 | [review-minor.md](review-minor.md), by a fifth agent, on 30 December | 1, new in these repairs, and 5 minor ones | All repaired. The same agent checked that again at `c5189af`: **no serious fault**, and one minor one, repaired since. Workflow `review`: `python3 tools/review-minor.py target/rosarium target/follow target/agecheck` |
 
 What changed after the review of steps 7 to 9:
 
@@ -94,9 +94,9 @@ What changed after the check of these repairs:
 - `doctor --check-files` finds more kinds of broken `.age` files, and refuses very large ones without reading them.
 - Two stay: two backups that root starts at the same moment can disturb each other, and a power loss between two steps of an upgrade can make the first `rollback` offer the version that runs already. A second one works.
 
-What changed after the check of those 8 repairs, on 30 December, which no other agent looked at again:
+What changed after the check of those 8 repairs, on 30 December:
 
-- The serious fault: when no app could be opened, for example because the recovery key was not there yet, the first look said that the cluster is like the files. The answer to it then let everything through later. Now nothing can be confirmed until at least one difference can be shown or every file can be read. When only some apps cannot be opened, the first look names their files, and asks again once they can be read.
+- The serious fault: when no app could be opened, for example because the recovery key was not there yet, the first look said that the cluster is like the files. The answer to it then let everything through later. Now nothing can be confirmed until at least one difference can be shown or every file can be read. When only some apps cannot be opened, the first look names the apps and those files. When they can be read before the owner has answered, it asks again. After the answer, they are applied without this question, as the first look says.
 - A first look without differences gets a new number with every commit.
 - `backup` works with a folder such as `.` again. The note is copied only when everything else is on the disk, and only the disk of the backup is waited for.
 - `doctor --check-files` finds an `.age` file that lost everything after its beginning, or has only empty lines in it.
