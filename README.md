@@ -47,7 +47,7 @@ One person with a small Kubernetes cluster, such as k3s, and an AI agent that lo
 
 Such a book shows the work step by step, as your repository does here. And what is said *sub rosa*, under the rose, stays secret.
 
-Rosarium is one of the Numinosum Works projects for homelabs, with [Tinctura](https://github.com/numinosumworks/tinctura), [Nekyia](https://github.com/numinosumworks/nekyia), [Rubedo](https://github.com/numinosumworks/rubedo), [Sigillum](https://github.com/numinosumworks/sigillum) and [Vas](https://github.com/numinosumworks/vas). Each one works on its own.
+Rosarium is one of the Numinosum Works projects for homelabs, with [Tinctura](https://github.com/numinosumworks/tinctura), [Nekyia](https://github.com/numinosumworks/nekyia), [Sigillum](https://github.com/numinosumworks/sigillum), [Vas](https://github.com/numinosumworks/vas), [Circulatio](https://github.com/numinosumworks/circulatio) and [Draconis](https://github.com/numinosumworks/draconis). Each one works on its own.
 
 ## Licence
 
